@@ -1,0 +1,5 @@
+# Large binaries — Git LFS (run `git lfs install` before cloning)
+*.pt            filter=lfs diff=lfs merge=lfs -text
+*.pth           filter=lfs diff=lfs merge=lfs -text
+*.onnx          filter=lfs diff=lfs merge=lfs -text
+nr-uesoftmodem-gpio filter=lfs diff=lfs merge=lfs -text

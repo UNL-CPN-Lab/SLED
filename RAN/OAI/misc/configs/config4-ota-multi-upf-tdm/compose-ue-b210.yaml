@@ -1,0 +1,61 @@
+# CONTROL UE on the workstation's USRP B210 — pairs with ue-b210.conf.
+#
+# Purpose and the three refuted hypotheses that led here: see ue-b210.conf.
+# Short version: avhi's gNB syncs audrey's X300 UE in the downlink but every
+# Msg3 fails, and audrey is the only UE that has ever attached to it. Audrey
+# carries the same PA + LNA + T/R-switch chain as the gNB, so gNB-under-test
+# and UE-under-test have never been separated. The B210 has plain antennas and
+# shares nothing with audrey's chain but the air.
+#
+# ⚠ REAL RF — this transmits PRACH/PUSCH as soon as it syncs. Bring it up only
+#   after avhi's gNB is confirmed "cell in service".
+#
+# ⚠ Bring audrey's UE DOWN first. Both UEs radiating at once puts two PRACH
+#   sources on the same cell and makes the gNB log unattributable — the whole
+#   point is that any RA the gNB sees is THIS radio.
+#
+# Differences from compose-ue.yaml, all deliberate:
+#   - USB device passthrough instead of a 10 GbE X300; the B210 is on USB3.
+#   - NO OAI_TRSW_GPIO=1 and NO nr-uesoftmodem-gpio mount. Those drive audrey's
+#     T/R switch. The B210 has separate TX/RX connectors and no switch, so the
+#     stock binary is correct here — mounting the GPIO build would key a switch
+#     that does not exist.
+#   - --usrp-args type=b200 (not x300/addr=). Serial pins it to 34738AB so it
+#     cannot grab some other radio.
+#   - No master_clock_rate override: UHD picks 46.08 Msps for 106 PRB at 30 kHz,
+#     which is what a B210 can sustain over USB3.
+#
+# Usage (workstation, from this directory):
+#   docker compose -f compose-ue-b210.yaml up -d
+#   docker logs -f ue-b210
+# Expect "UE synchronized", then RA, then "PDU Session Establishment Accept".
+
+services:
+  ue-b210:
+    image: oai-nr-ue-slicing:v2.1-tdm-nasfix
+    container_name: ue-b210
+    privileged: true
+    cap_add: [NET_ADMIN, SYS_NICE, IPC_LOCK]
+    ulimits:
+      memlock: -1
+      rtprio: 99
+    environment:
+    - TZ=UTC
+    # Carrier must match gnb.conf exactly: 3619.02 MHz centre, 106 PRB, mu=1,
+    # SSB start subcarrier 234. -E is the 3/4 sampling rate; --ue-fo-compensation
+    # matters here because both ends free-run on internal clocks.
+    - >
+      USE_ADDITIONAL_OPTIONS=-r 106 --numerology 1 -C 3619020000 --band 78 --ssb 234
+      -E --ue-fo-compensation
+      --usrp-args type=b200,serial=34738AB,subdev=A:B,master_clock_rate=46.08e6,num_recv_frames=256,num_send_frames=256
+    volumes:
+    - ./start-ue.sh:/opt/oai-nr-ue/bin/start-ue.sh:ro
+    - ./ue-b210.conf:/opt/oai-nr-ue/etc/nr-ue.conf:ro
+    # B210 firmware/FPGA images load over USB at open time; the container image
+    # ships its own UHD image set, so the host path is NOT mounted here (the
+    # workstation has no /usr/share/uhd/images and mounting a missing path would
+    # shadow the good one with an empty dir).
+    - /dev/bus/usb:/dev/bus/usb
+    network_mode: host
+    entrypoint: /bin/bash
+    command: /opt/oai-nr-ue/bin/start-ue.sh

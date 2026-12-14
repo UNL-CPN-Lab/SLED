@@ -1,0 +1,17 @@
+# continual_slice: no model weights, images, datasets, rounds or run output are ever committed.
+# They live under the runtime root (/home/user/cl_runtime), outside the repo (D20).
+*.pt
+*.pth
+*.onnx
+*.engine
+*.jpg
+*.jpeg
+*.png
+*.tar
+*.tar.gz
+results/
+rounds/
+runtime/
+__pycache__/
+!models/best_weed.pt
+# ^ the one exception: the teacher model, shipped through Git LFS (*.pt in the repo .gitattributes)

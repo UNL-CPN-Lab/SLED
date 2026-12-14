@@ -1,0 +1,23 @@
+# nrUE image with slicing-aware UE binary baked in.
+# FROM the gNB image (which already has the full OAI source tree with
+# our slicing changes and all build deps installed) and adds the UE build.
+
+ARG GNB_IMAGE=oai-gnb-slicing:v8.4.0-tdm
+FROM ${GNB_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+WORKDIR /root/openairinterface5g/cmake_targets
+
+# iperf3 for on-container throughput tests
+RUN apt update && apt install -y iperf3 && apt clean
+
+# Build the nr-uesoftmodem (LDPC lib is already present from the gNB build)
+RUN ./build_oai -w USRP --ninja --nrUE --noavx512
+
+# Runtime layout expected by the compose/entrypoint scripts
+RUN mkdir -p /opt/oai-nr-ue/bin /opt/oai-nr-ue/etc \
+    && cp /root/openairinterface5g/cmake_targets/ran_build/build/nr-uesoftmodem /opt/oai-nr-ue/bin/nr-uesoftmodem \
+    && cp /root/openairinterface5g/cmake_targets/ran_build/build/librfsimulator.so /usr/local/lib/librfsimulator.so \
+    && ldconfig
+
+WORKDIR /root

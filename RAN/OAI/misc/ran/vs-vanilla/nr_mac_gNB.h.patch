@@ -1,0 +1,164 @@
+--- /home/workstation/Documents/RAN_Research/vanilla-oai-baseline/openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h	2026-07-30 11:46:48.832146815 -0500
++++ ran/as-built/openairinterface5g/openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h	2026-07-05 19:48:44.000000000 -0500
+@@ -98,6 +98,7 @@
+ #define NR_NB_RA_PROC_MAX 4
+ #define MAX_NUM_OF_SSB 64
+ #define MAX_NUM_NR_PRACH_PREAMBLES 64
++#define MAX_NUM_SLICE 8  // Maximum number of slices for network slicing
+ 
+ uint8_t nr_get_rv(int rel_round);
+ 
+@@ -598,12 +599,57 @@
+   NR_QoS_config_t qos_config[NR_MAX_NUM_QFI];
+ } nr_lc_config_t;
+ 
++// ============ SLICE DATA STRUCTURES ============
++
++/// Slice PRB allocation policy
++typedef struct NR_slice_prb_policy_s {
++  uint8_t dedicated_ratio; // 0 to 100 - exclusive PRBs for this slice
++  uint8_t min_ratio;       // 0 to 100 - minimum guaranteed PRBs
++  uint8_t max_ratio;       // max value = 100 - maximum PRBs allowed
++} NR_slice_prb_policy_t;
++
++/// Slice information structure
++typedef struct NR_slice_info_s {
++  int16_t sid;  // -1 => not valid, 0 => default slice for SRB
++  nssai_t nssai;
++  NR_slice_prb_policy_t spolicy;
++} NR_slice_info_t;
++
++/// Per-LCID slice mapping information
++typedef struct nr_macrlc_slice_info_s {
++  int16_t sid;  // -1 => not valid, 0 => default slice for SRB
++  nssai_t nssai;
++  uint32_t bytes;  // pending bytes for this slice
++} nr_macrlc_slice_info_t;
++
++/// Slice list management structure
++typedef struct {
++  pthread_mutex_t mutex;
++  NR_slice_info_t *list[MAX_NUM_SLICE + 1];  // NULL-terminated
++} NR_Slices_t;
++
++/// Slice statistics
++typedef struct nr_slice_stats_s {
++  int16_t sid;
++  uint64_t total_bytes;
++  uint32_t current_bytes;
++  uint64_t total_sdu_bytes;
++  uint32_t total_rbs;
++  uint32_t total_rbs_retx;
++  uint32_t num_mac_sdu;
++  uint32_t current_rbs;
++} nr_slice_stats_t;
++
+ /*! \brief scheduling control information set through an API */
+ typedef struct {
+   /// CCE index and aggregation, should be coherent with cce_list
+   NR_SearchSpace_t *search_space;
+   NR_ControlResourceSet_t *coreset;
+   NR_sched_pdcch_t sched_pdcch;
++  /// 2nd search space for multi-PDSCH scheduling
++  NR_SearchSpace_t *search_space_2;
++  NR_ControlResourceSet_t *coreset_2;
++  NR_sched_pdcch_t sched_pdcch_2; // Precomputed PDCCH structure for 2nd CORESET
+ 
+   /// CCE index and Aggr. Level are shared for PUSCH/PDSCH allocation decisions
+   /// corresponding to the sched_pusch/sched_pdsch structures below
+@@ -698,6 +744,33 @@
+   // pdcch closed loop adjust for PDCCH aggregation level, range <0, 1>
+   // 0 - good channel, 1 - bad channel
+   float pdcch_cl_adjust;
++
++  // ============ SLICE SCHEDULING FIELDS ============
++  /// Per-LCID slice info (maps each LCID to a slice)
++  nr_macrlc_slice_info_t dl_sl_info[NR_MAX_NUM_LCID];
++  /// Available slices for this UE (aggregated from dl_sl_info)
++  nr_macrlc_slice_info_t avail_slice_list[MAX_NUM_SLICE + 1];
++  /// Number of distinct slices this UE has data for
++  uint16_t num_slice_d;
++  /// Which slice is selected for scheduling in current slot (-1 if none, -2 = byte-budget mode)
++  int16_t slice_for_this_sched;
++  /// Per-slice byte budget for frequency-domain slicing (v2.0.0)
++  uint32_t slice_byte_budget[MAX_NUM_SLICE + 1];
++  uint32_t slice_bytes_used[MAX_NUM_SLICE + 1];
++  /// Per-slice credit accumulator for v8.4.0 TDM credit-based selection.
++  /// Each slot every active slice earns credit = max_ratio; highest wins
++  /// and is debited 100. Resilient to bursty per-slice arrivals.
++  int32_t dl_slice_credits[MAX_NUM_SLICE + 1];
++  /// Flag to prevent double-scheduling in same slot
++  bool alreadySched;
++  // UL slicing: per-LCID activity countdown (set when data received, decremented each slot)
++  uint8_t ul_lcid_active[NR_MAX_NUM_LCID];
++  // UL hard isolation engaged for this UE in the current PUSCH slot (v8.5.0)
++  bool ul_hard_iso_active;
++  // UL slice hint: slice ID to signal to UE via custom MAC CE (-1 = none)
++  int16_t ul_slice_hint_pending;
++  uint8_t ul_slice_hint_slot;     // Target PUSCH slot hash for MAC CE
++  int32_t ul_hint_cooldown;  // Slots to wait after UE connect before sending hints
+ } NR_UE_sched_ctrl_t;
+ 
+ typedef struct NR_mac_dir_stats {
+@@ -711,6 +784,8 @@
+   uint32_t total_rbs_retx;
+   uint32_t num_mac_sdu;
+   uint32_t current_rbs;
++  nr_slice_stats_t slice[MAX_NUM_SLICE + 1];
++  uint8_t num_sched_slots;
+ } NR_mac_dir_stats_t;
+ 
+ typedef struct NR_mac_stats {
+@@ -784,6 +859,7 @@
+   uint16_t UE_beam_index;
+   float ul_thr_ue;
+   float dl_thr_ue;
++  float dl_thr_ue_slice[MAX_NUM_SLICE + 1];  // Per-slice throughput tracking
+   long pdsch_HARQ_ACK_Codebook;
+   bool is_redcap;
+   bool reestablish_rlc;
+@@ -821,6 +897,7 @@
+ } NR_beam_info_t;
+ 
+ #define UE_iterator(BaSe, VaR) for (NR_UE_info_t **VaR##pptr=BaSe, *VaR=*VaR##pptr; VaR; VaR=*(++VaR##pptr))
++#define SL_iterator(BaSe, VaR) for (NR_slice_info_t **VaR##pptr=BaSe, *VaR=*VaR##pptr; VaR; VaR=*(++VaR##pptr))
+ 
+ typedef struct {
+   /// current frame
+@@ -885,6 +962,17 @@
+   slot_t s;
+ } fsn_t;
+ 
++struct multi_pdsch_job_s;
++typedef struct multi_pdsch_job_s multi_pdsch_job_t;
++
++typedef struct multi_pdsch_stats_s {
++  uint64_t submitted;
++  uint64_t committed;
++  uint64_t timeout;
++  uint64_t rlc_empty;
++  uint64_t busy_skip;
++} multi_pdsch_stats_t;
++
+ /*! \brief top level eNB MAC structure */
+ typedef struct gNB_MAC_INST_s {
+   /// Ethernet parameters for northbound midhaul interface
+@@ -1006,6 +1094,18 @@
+ 
+   dlul_mac_stats_t mac_stats;
+   uint64_t num_scheduled_prach_rx;
++
++  // ============ SLICING CONFIGURATION ============
++  uint8_t dl_num_slice;        // Number of configured DL slices
++  NR_Slices_t SL_info;         // Slice list and mutex
++  char *SliceConfigFile;       // Path to slice configuration JSON
++  int max_prbs_allocable_dl;   // O-RAN controlled max PRBs
++
++  // ============ MULTI-PDSCH WORKER (v7.0.0) ============
++  bool multi_pdsch_enable;
++  bool multi_pdsch_debug;
++  struct multi_pdsch_job_s *multi_pdsch_job;
++  multi_pdsch_stats_t multi_pdsch_stats;
+ } gNB_MAC_INST;
+ 
+ #endif /*__LAYER2_NR_MAC_GNB_H__ */

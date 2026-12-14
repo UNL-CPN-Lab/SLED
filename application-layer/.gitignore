@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+server_log*/
+results/
+runs/
+apps/lidar/data/
+apps/message_log/data/
+apps/video_analytics/data_640/
+site.env
+apps/digital_twin/nersc/site.env

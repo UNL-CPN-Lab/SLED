@@ -1,0 +1,695 @@
+diff --git a/src/agent/msg_handler_agent.c b/src/agent/msg_handler_agent.c
+index 6effa77a65cd7f91d826d80bca4704003f48a3eb..d01b841dbc4fe1b1147a6863b6f8debc47bcab0d 100644
+--- a/src/agent/msg_handler_agent.c
++++ b/src/agent/msg_handler_agent.c
+@@ -293,6 +293,21 @@ e2ap_msg_t e2ap_handle_control_request_agent(e2_agent_t* ag, const e2ap_msg_t* m
+ 
+   byte_array_t* ba_ctrl_ans = ba_from_ctrl_out(&ctrl_ans);
+ 
++  if(ctrl_ans.failed == true){
++    // The SM/RAN rejected the request: RIC CONTROL FAILURE, keeping the SM
++    // control outcome (e.g. a human-readable diagnostic) as optional IE.
++    ric_control_failure_t ric_ctrl_fail = {.ric_id = ctrl_req->ric_id,
++                                           .call_process_id = NULL,
++                                           .control_outcome = ba_ctrl_ans};
++    ric_ctrl_fail.cause.present = CAUSE_RICREQUEST;
++    ric_ctrl_fail.cause.ricRequest = ctrl_ans.ric_cause;
++
++    printf("[E2-AGENT]: CONTROL FAILURE tx\n");
++    e2ap_msg_t ans = {.type = RIC_CONTROL_FAILURE};
++    ans.u_msgs.ric_ctrl_fail = ric_ctrl_fail;
++    return ans;
++  }
++
+   ric_control_acknowledge_t ric_ctrl_ack = {.ric_id = ctrl_req->ric_id,
+                                             .call_process_id = NULL,
+ #ifdef E2AP_V1
+diff --git a/src/ric/iApp/msg_handler_iapp.c b/src/ric/iApp/msg_handler_iapp.c
+index 434b2bc52a7a4185d59ea057f005e06d24b2b74e..3ab83def1c074ce018b5754dc53930b6c77d2a92 100644
+--- a/src/ric/iApp/msg_handler_iapp.c
++++ b/src/ric/iApp/msg_handler_iapp.c
+@@ -183,6 +183,12 @@ e2ap_msg_t e2ap_handle_e42_ric_control_ack_iapp(e42_iapp_t* iapp, const e2ap_msg
+ #ifdef E2AP_V1
+   dst->status = src->status; 
+ #endif
++  // Forward the (optional) control outcome to the xApp as well
++  if(src->control_outcome != NULL && src->control_outcome->len > 0){
++    dst->control_outcome = calloc(1, sizeof(byte_array_t));
++    assert(dst->control_outcome != NULL && "Memory exhausted");
++    *dst->control_outcome = copy_byte_array(*src->control_outcome);
++  }
+ 
+   sctp_msg_t sctp_msg = {0};
+   sctp_msg.info = find_map_xapps_sad(&iapp->ep.xapps, x.xapp_id);
+diff --git a/src/ric/iApps/string_parser.c b/src/ric/iApps/string_parser.c
+index 79092b38e5c7053557d12cee606b618e91e97d15..0b120cd59f7330d40824bb5f65e97b24dabd3a38 100644
+--- a/src/ric/iApps/string_parser.c
++++ b/src/ric/iApps/string_parser.c
+@@ -377,6 +377,25 @@ void to_string_slice(slice_ind_msg_t const* slice, int64_t tstamp, char* out, si
+                         s->params.u.edf.max_replenish);
+       // TODO: edf.len_over & edf.over[]
+       assert(rc < (int)max && "Not enough space in the char array to write all the data");
++    } else if (s->params.type == SLICE_ALG_SM_V0_RATIO) {
++      int rc = snprintf(temp, out_len,
++                        ",slice[%u]"
++                        ",id=%u"
++                        ",label=%.*s"
++                        ",type=%d,ratio"
++                        ",sched=%.*s"
++                        ",min_ratio=%u"
++                        ",dedicated_ratio=%u"
++                        ",max_ratio=%u",
++                        i,
++                        s->id,
++                        (int)s->len_label, s->label,
++                        s->params.type,
++                        (int)s->len_sched, s->sched,
++                        s->params.u.ratio.min_ratio,
++                        s->params.u.ratio.dedicated_ratio,
++                        s->params.u.ratio.max_ratio);
++      assert(rc < (int)max && "Not enough space in the char array to write all the data");
+     }
+     memcpy(out + sz, temp, strlen(temp));
+     sz += strlen(temp);
+diff --git a/src/sm/slice_sm/dec/slice_dec_plain.c b/src/sm/slice_sm/dec/slice_dec_plain.c
+index 9f9a4c5cd04e88a9d4378aaf41229bbfe29aad59..d35c10e0c8aae8f1184c8ed71ac24bfef823e57d 100644
+--- a/src/sm/slice_sm/dec/slice_dec_plain.c
++++ b/src/sm/slice_sm/dec/slice_dec_plain.c
+@@ -211,6 +211,25 @@ size_t fill_edf(edf_slice_t* edf, uint8_t const* it)
+   return sz;
+ }
+ 
++static
++size_t fill_ratio(ratio_slice_t* r, uint8_t const* it)
++{
++  assert(it != NULL);
++  assert(r != NULL);
++
++  uint8_t const* const start = it;
++#define DEC_RATIO_FIELD(f) do { memcpy(&r->f, it, sizeof(r->f)); it += sizeof(r->f); } while(0)
++  DEC_RATIO_FIELD(min_ratio);
++  DEC_RATIO_FIELD(dedicated_ratio);
++  DEC_RATIO_FIELD(max_ratio);
++  DEC_RATIO_FIELD(dl_bytes);
++  DEC_RATIO_FIELD(dl_prbs);
++  DEC_RATIO_FIELD(ul_bytes);
++  DEC_RATIO_FIELD(ul_prbs);
++#undef DEC_RATIO_FIELD
++  return it - start;
++}
++
+ static inline
+ size_t fill_params(slice_params_t* par, uint8_t const* it)
+ {
+@@ -229,6 +248,8 @@ size_t fill_params(slice_params_t* par, uint8_t const* it)
+     sz += fill_scn19(&par->u.scn19, it);
+   } else if(par->type == SLICE_ALG_SM_V0_EDF ){
+     sz += fill_edf(&par->u.edf, it);
++  } else if(par->type == SLICE_ALG_SM_V0_RATIO ){
++    sz += fill_ratio(&par->u.ratio, it);
+   } else {
+     assert(0!=0 && "Unknown parameter type");
+   }
+@@ -486,7 +507,12 @@ slice_ctrl_out_t slice_dec_ctrl_out_plain(size_t len, uint8_t const ctrl_out[len
+ 
+   slice_ctrl_out_t ret = {0}; 
+ 
++  // Layout: ans (slice_ctrl_out_e) | len_diag | diagnostic
++  assert(len >= sizeof(ret.ans) + sizeof(ret.len_diag));
+   uint8_t* it = (uint8_t*)ctrl_out;
++  memcpy(&ret.ans, it, sizeof(ret.ans));
++  it += sizeof(ret.ans);
++
+   memcpy(&ret.len_diag, it, sizeof(ret.len_diag));
+   it += sizeof(ret.len_diag);
+ 
+diff --git a/src/sm/slice_sm/enc/slice_enc_plain.c b/src/sm/slice_sm/enc/slice_enc_plain.c
+index 4ea4a62ccbece14a31ec80dc6bee8033d36883df..d5f1228d1def12951db4cd5d0666d4272fb50e48 100644
+--- a/src/sm/slice_sm/enc/slice_enc_plain.c
++++ b/src/sm/slice_sm/enc/slice_enc_plain.c
+@@ -103,6 +103,14 @@ size_t cal_edf(edf_slice_t const* edf)
+   return sz;
+ }
+ 
++static inline
++size_t cal_ratio(ratio_slice_t const* r)
++{
++  assert(r != NULL);
++  return sizeof(r->min_ratio) + sizeof(r->dedicated_ratio) + sizeof(r->max_ratio)
++         + sizeof(r->dl_bytes) + sizeof(r->dl_prbs) + sizeof(r->ul_bytes) + sizeof(r->ul_prbs);
++}
++
+ static
+ size_t cal_params(slice_params_t* par)
+ {
+@@ -117,6 +125,8 @@ size_t cal_params(slice_params_t* par)
+     sz += cal_scn19(&par->u.scn19);
+   } else if (par->type == SLICE_ALG_SM_V0_EDF ){
+     sz += cal_edf(&par->u.edf);
++  } else if (par->type == SLICE_ALG_SM_V0_RATIO ){
++    sz += cal_ratio(&par->u.ratio);
+   } else {
+     assert(0 != 0 && "Unknown slicing type");
+     // edf_slice_t edf;
+@@ -348,6 +358,26 @@ size_t fill_edf(uint8_t* it, edf_slice_t* edf)
+   return sz;
+ }
+ 
++static inline
++size_t fill_ratio(uint8_t* it, ratio_slice_t const* r)
++{
++  assert(it != NULL);
++  assert(r != NULL);
++  assert(it < end);
++
++  uint8_t* const start = it;
++#define FILL_RATIO_FIELD(f) do { memcpy(it, &r->f, sizeof(r->f)); it += sizeof(r->f); } while(0)
++  FILL_RATIO_FIELD(min_ratio);
++  FILL_RATIO_FIELD(dedicated_ratio);
++  FILL_RATIO_FIELD(max_ratio);
++  FILL_RATIO_FIELD(dl_bytes);
++  FILL_RATIO_FIELD(dl_prbs);
++  FILL_RATIO_FIELD(ul_bytes);
++  FILL_RATIO_FIELD(ul_prbs);
++#undef FILL_RATIO_FIELD
++  return it - start;
++}
++
+ static
+ size_t fill_params(uint8_t* it, slice_params_t* par)
+ {
+@@ -367,6 +397,8 @@ size_t fill_params(uint8_t* it, slice_params_t* par)
+     sz += fill_scn19(it, &par->u.scn19);
+   } else if(par->type == SLICE_ALG_SM_V0_EDF ){
+     sz += fill_edf(it, &par->u.edf);
++  } else if(par->type == SLICE_ALG_SM_V0_RATIO ){
++    sz += fill_ratio(it, &par->u.ratio);
+   } else {
+     assert(0!=0 && "Unknown parameter type");
+   }
+@@ -648,12 +680,16 @@ byte_array_t slice_enc_ctrl_out_plain(slice_ctrl_out_t const* ctrl)
+   assert(ctrl != NULL );
+   byte_array_t ba = {0};
+ 
+-  ba.len = sizeof(ctrl->len_diag) + ctrl->len_diag;
++  // Layout: ans (slice_ctrl_out_e) | len_diag | diagnostic
++  ba.len = sizeof(ctrl->ans) + sizeof(ctrl->len_diag) + ctrl->len_diag;
+ 
+   ba.buf = malloc(ba.len);
+   assert(ba.buf != NULL && "Memory exhausted");
+   uint8_t* it = ba.buf;
+ 
++  memcpy(it, &ctrl->ans, sizeof(ctrl->ans));
++  it += sizeof(ctrl->ans);
++
+   memcpy(it, &ctrl->len_diag, sizeof(ctrl->len_diag));
+   it += sizeof(ctrl->len_diag);
+ 
+diff --git a/src/sm/slice_sm/ie/slice_data_ie.c b/src/sm/slice_sm/ie/slice_data_ie.c
+index 076a56a264ee698c7a9f97a04a0e30b944f6f75c..2f6f113477dfefbc579ffa24bdb193f9dc8c754b 100644
+--- a/src/sm/slice_sm/ie/slice_data_ie.c
++++ b/src/sm/slice_sm/ie/slice_data_ie.c
+@@ -80,6 +80,8 @@ void free_slice_param(slice_params_t* param)
+    // no memory to be freed 
+   } else if(param->type == SLICE_ALG_SM_V0_SCN19){
+    // no memory to be freed 
++  } else if(param->type == SLICE_ALG_SM_V0_RATIO){
++   // no memory to be freed 
+   } else if(param->type == SLICE_ALG_SM_V0_EDF){
+     if(param->u.edf.len_over > 0 ){
+       assert(param->u.edf.over != NULL);
+@@ -330,6 +332,20 @@ bool eq_edf_slice(edf_slice_t const* m0, edf_slice_t const* m1)
+          && m0->len_over == m1->len_over;
+ }
+ 
++static
++bool eq_ratio_slice(ratio_slice_t const* m0, ratio_slice_t const* m1)
++{
++  assert(m0 != NULL);
++  assert(m1 != NULL);
++  return m0->min_ratio == m1->min_ratio
++         && m0->dedicated_ratio == m1->dedicated_ratio
++         && m0->max_ratio == m1->max_ratio
++         && m0->dl_bytes == m1->dl_bytes
++         && m0->dl_prbs == m1->dl_prbs
++         && m0->ul_bytes == m1->ul_bytes
++         && m0->ul_prbs == m1->ul_prbs;
++}
++
+ static
+ bool eq_slice_params(slice_params_t const* m0, slice_params_t const* m1)
+ {
+@@ -348,6 +364,10 @@ bool eq_slice_params(slice_params_t const* m0, slice_params_t const* m1)
+     ret = eq_scn19_slice(&m0->u.scn19, &m1->u.scn19);
+   } else if(m0->type == SLICE_ALG_SM_V0_EDF){
+     ret = eq_edf_slice(&m0->u.edf, &m1->u.edf);
++  } else if(m0->type == SLICE_ALG_SM_V0_RATIO){
++    ret = eq_ratio_slice(&m0->u.ratio, &m1->u.ratio);
++  } else if(m0->type == SLICE_ALG_SM_V0_NONE){
++    ret = true;
+   } else {
+     assert("Unknown type");
+   }
+@@ -532,6 +552,10 @@ slice_params_t cp_slice_params(slice_params_t const* src)
+ 
+       for(size_t i = 0; i < src_edf->len_over; ++i)
+         dst_edf->over[i] = src_edf->over[i];
++  } else if(src->type == SLICE_ALG_SM_V0_RATIO){
++      dst.u.ratio = src->u.ratio;
++  } else if(src->type == SLICE_ALG_SM_V0_NONE){
++      // no parameters
+   } else {
+     assert(0!=0 && "Not implemented or unknown");
+   }
+@@ -859,7 +883,7 @@ void free_slice_ctrl_out(slice_ctrl_out_t* src)
+ slice_ctrl_out_t cp_slice_ctrl_out(slice_ctrl_out_t* src)
+ {
+   assert(src != NULL);
+-  slice_ctrl_out_t dst = {.len_diag = src->len_diag }; 
++  slice_ctrl_out_t dst = {.ans = src->ans, .len_diag = src->len_diag }; 
+   if(src->len_diag > 0){
+     dst.diagnostic = malloc(src->len_diag);
+     assert(dst.diagnostic != NULL);
+@@ -874,6 +898,8 @@ bool eq_slice_ctrl_out(slice_ctrl_out_t* m0, slice_ctrl_out_t* m1)
+   assert(m0 != NULL);
+   assert(m1 != NULL);
+ 
++  if(m0->ans != m1->ans) return false;
++
+   if(m0->len_diag != m1->len_diag) return false;
+ 
+   if(m0->len_diag > 0){
+diff --git a/src/sm/slice_sm/ie/slice_data_ie.h b/src/sm/slice_sm/ie/slice_data_ie.h
+index 65ce54732a573995e941a73b4820a75e73e793e8..a06a2b7743e797052b04ef2068c6c269b85597b5 100644
+--- a/src/sm/slice_sm/ie/slice_data_ie.h
++++ b/src/sm/slice_sm/ie/slice_data_ie.h
+@@ -96,6 +96,10 @@ typedef enum{
+   SLICE_ALG_SM_V0_NVS = 2,
+   SLICE_ALG_SM_V0_SCN19 = 3,
+   SLICE_ALG_SM_V0_EDF = 4,
++  // PRB-share policy (3GPP TS 28.541 RRMPolicyRatio-like): min/dedicated/max
++  // ratio in percent of the cell's PRBs. max_ratio = 0 parks the slice in the
++  // pool (configured but inactive).
++  SLICE_ALG_SM_V0_RATIO = 5,
+ 
+   SLICE_ALG_SM_V0_END
+ } slice_algorithm_e;
+@@ -261,11 +265,26 @@ typedef struct{
+ } slice_params_t;
+ */
+ 
++// SLICE_ALG_SM_V0_RATIO parameters.
++// Control (ADD_MOD): only the three ratios are used; the counters are ignored.
++// Indication: the ratios as currently APPLIED in the scheduler, plus cumulative
++// per-slice counters since the E2 node started (all UEs).
++typedef struct{
++  uint8_t min_ratio;        // 0..100
++  uint8_t dedicated_ratio;  // 0..100, <= min_ratio
++  uint8_t max_ratio;        // 0..100, >= min_ratio; 0 = pooled / inactive
++  uint64_t dl_bytes;        // MAC SDU bytes scheduled on the slice (DL, new tx)
++  uint64_t dl_prbs;         // PDSCH PRBs attributed to the slice
++  uint64_t ul_bytes;        // MAC SDU bytes received on the slice (UL)
++  uint64_t ul_prbs;         // PUSCH PRBs granted in the slice's UL slots
++} ratio_slice_t;
++
+   typedef union{
+     static_slice_t sta;
+     nvs_slice_t nvs;
+     scn19_slice_t scn19;
+     edf_slice_t edf;
++    ratio_slice_t ratio;
+   } slice_params_u;
+ 
+ 
+diff --git a/src/sm/slice_sm/slice_sm_agent.c b/src/sm/slice_sm/slice_sm_agent.c
+index 6c5b0ed6ea2f1e56962c20447ede5b75d78c90ad..cbf754213b55203c511a4b22146540fe08d546d3 100644
+--- a/src/sm/slice_sm/slice_sm_agent.c
++++ b/src/sm/slice_sm/slice_sm_agent.c
+@@ -110,6 +110,11 @@ sm_ctrl_out_data_t on_control_slice_sm_ag(sm_agent_t const* sm_agent, sm_ctrl_re
+   sm_ctrl_out_data_t ret = {0};
+   ret.len_out = ba.len;
+   ret.ctrl_out = ba.buf;
++  // RAN rejected the request -> RIC CONTROL FAILURE (diagnostic in the outcome)
++  if(ans.ctrl_out.slice.ans == SLICE_CTRL_OUT_ERROR){
++    ret.failed = true;
++    ret.ric_cause = 8; // CAUSE_RIC_CONTROL_MESSAGE_INVALID
++  }
+ 
+   return ret;
+ }
+diff --git a/src/sm/slice_sm/slice_sm_ric.c b/src/sm/slice_sm/slice_sm_ric.c
+index d7f60e777027c5c637b7c0af36c2e9ccd490c803..5e6bd77990c99cf4d7fc806be2f7be156555ba59 100644
+--- a/src/sm/slice_sm/slice_sm_ric.c
++++ b/src/sm/slice_sm/slice_sm_ric.c
+@@ -39,6 +39,10 @@ sm_subs_data_t on_subscription_slice_sm_ric(sm_ric_t const* sm_ric, void* cmd)
+     slice.et.ms = 5;
+   } else if (strncmp(cmd, "10_ms", max_str_sz) == 0 ) {
+     slice.et.ms = 10;
++  } else if (strncmp(cmd, "100_ms", max_str_sz) == 0 ) {
++    slice.et.ms = 100;
++  } else if (strncmp(cmd, "1000_ms", max_str_sz) == 0 ) {
++    slice.et.ms = 1000;
+   } else {
+     assert(0 != 0 && "Invalid input");
+   }
+diff --git a/src/sm/slice_sm/test/main.c b/src/sm/slice_sm/test/main.c
+index 31f07a77702b53fac57b6f399a6c0c5c7fbc4479..da0b445776c5c0c8a6f661e9a6cb67f653ef0c59 100644
+--- a/src/sm/slice_sm/test/main.c
++++ b/src/sm/slice_sm/test/main.c
+@@ -182,6 +182,13 @@ void fill_ul_dl_slice(ul_dl_slice_conf_t* slice)
+     } else if (type == SLICE_ALG_SM_V0_EDF){
+       s->params.type =  SLICE_ALG_SM_V0_EDF; 
+       fill_edf_slice(&s->params.u.edf);
++    } else if (type == SLICE_ALG_SM_V0_RATIO){
++      s->params.type =  SLICE_ALG_SM_V0_RATIO; 
++      s->params.u.ratio.max_ratio = rand()%101;
++      s->params.u.ratio.min_ratio = rand()%(s->params.u.ratio.max_ratio + 1);
++      s->params.u.ratio.dedicated_ratio = rand()%(s->params.u.ratio.min_ratio + 1);
++      s->params.u.ratio.dl_bytes = rand();
++      s->params.u.ratio.ul_prbs = rand();
+     } else {
+       assert(0 != 0 && "Unknown type encountered");
+     }
+diff --git a/src/sm/sm_proc_data.h b/src/sm/sm_proc_data.h
+index 1f3260cbca3627fefee5ec76dc3266b797150dbe..0e188354dee57f9d0c997dfb7254440542a88c86 100644
+--- a/src/sm/sm_proc_data.h
++++ b/src/sm/sm_proc_data.h
+@@ -24,6 +24,7 @@
+ 
+ #include "../lib/e2ap/e2ap_ran_function_wrapper.h"
+ 
++#include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -93,6 +94,12 @@ void free_sm_ctrl_req_data(sm_ctrl_req_data_t*);
+ typedef struct{
+   uint8_t* ctrl_out;
+   size_t len_out;
++  // Set by an SM when the RAN rejected/failed the control request. The agent
++  // then answers with RIC CONTROL FAILURE (cause RIC-request/ric_cause, and
++  // ctrl_out as the optional control outcome) instead of RIC CONTROL ACK.
++  // Zero-initialised by all other SMs => unchanged behaviour (always ACK).
++  bool failed;
++  int ric_cause; // cause_RIC_e value, used only if failed == true
+ } sm_ctrl_out_data_t;
+ 
+ void free_sm_ctrl_out_data(sm_ctrl_out_data_t*);
+diff --git a/src/xApp/db/sqlite3/sqlite3_wrapper.c b/src/xApp/db/sqlite3/sqlite3_wrapper.c
+index df5957cf1d3f144b996f6c157c64cfe1b7d1a30c..d4174b378e9420ee5f7fcd97a7ca44c48cb8c8a2 100644
+--- a/src/xApp/db/sqlite3/sqlite3_wrapper.c
++++ b/src/xApp/db/sqlite3/sqlite3_wrapper.c
+@@ -839,6 +839,36 @@ int to_sql_string_slice_rb(global_e2_node_id_t const* id, ul_dl_slice_conf_t con
+                   , s->params.u.edf.deadline
+                   , s->params.u.edf.guaranteed_prbs
+                   , s->params.u.edf.max_replenish);
++  } else if (s->params.type == SLICE_ALG_SM_V0_RATIO) {
++    // RATIO: the three numeric columns carry min_ratio / dedicated_ratio / max_ratio
++    strcat(params_type, "RATIO");
++    rc = snprintf(out, out_len,
++                  "INSERT INTO SLICE VALUES("
++                  "%ld,"   // tstamp
++                  "%d,"    // ngran_node
++                  "%d,"    // mcc
++                  "%d,"    // mnc
++                  "%d,"    // mnc_digit_len
++                  "%d,"    // nb_id
++                  "'%s',"  // cu_du_id
++                  "%d,"    // dl->len_slices
++                  "'%s',"  // dl->sched_name
++                  "%u,"    // dl->slice[i].id
++                  "'%s',"  // dl->slice[i].label
++                  "'%s',"  // dl->slice[i]->params.type
++                  "'%s',"  // dl->slice[i]->params.u.nvs.conf
++                  "'%s',"  // dl->slice[i].sched
++                  "%d,"    // ratio.min_ratio
++                  "%d,"    // ratio.dedicated_ratio
++                  "%d"     // ratio.max_ratio
++                  ");"
++                  , tstamp, id->type, id->plmn.mcc, id->plmn.mnc, id->plmn.mnc_digit_len, id->nb_id.nb_id
++                  , id->cu_du_id ? c_cu_du_id : c_null
++                  , slices->len_slices, c_null
++                  , s->id, label, params_type, c_null, sched
++                  , s->params.u.ratio.min_ratio
++                  , s->params.u.ratio.dedicated_ratio
++                  , s->params.u.ratio.max_ratio);
+   }
+   assert(rc < (int) max && "Not enough space in the char array to write all the data");
+   return rc;
+diff --git a/src/xApp/e42_xapp.c b/src/xApp/e42_xapp.c
+index 08e391b1f90da4095fd1db2537e13a5cfe3044e9..901d872de6bbc6ceb95098958115308e3832e9a7 100644
+--- a/src/xApp/e42_xapp.c
++++ b/src/xApp/e42_xapp.c
+@@ -522,6 +522,16 @@ sm_ans_xapp_t control_sm_sync_xapp(e42_xapp_t* xapp, global_e2_node_id_t* id, ui
+   assert(valid_ran_func_id(ran_func_id) == true);
+   assert(ctrl_msg != NULL);
+ 
++  // Reset the outcome of the previous control procedure
++  {
++    lock_guard(&xapp->sync.mtx_sync);
++    free_byte_array(xapp->ctrl_outcome);
++    xapp->ctrl_outcome = (byte_array_t){0};
++    xapp->ctrl_failed = false;
++    xapp->ctrl_cause_present = 0;
++    xapp->ctrl_cause_value = 0;
++  }
++
+   // Generate and registry the ric_req_id
+   ric_gen_id_t ric_id = generate_ric_gen_id(xapp, RIC_CONTROL_PROCEDURE_ACTIVE, ran_func_id, id, NULL);
+ 
+@@ -531,16 +541,38 @@ sm_ans_xapp_t control_sm_sync_xapp(e42_xapp_t* xapp, global_e2_node_id_t* id, ui
+   // Wait for the answer (it will arrive in the event loop)
+   cond_wait_sync_ui(&xapp->sync, xapp->sync.wait_ms);
+ 
+-  // Answer received
+-  printf("[xApp]: Successfully received CONTROL response\n");
+-
+   // Remove the active procedure, control request  
+   rm_act_proc(&xapp->act_proc, ric_id.ric_req_id ); 
+- 
+-  sm_ans_xapp_t const ans = {.success = true};
++
++  bool failed;
++  {
++    lock_guard(&xapp->sync.mtx_sync);
++    failed = xapp->ctrl_failed;
++  }
++  // Answer received
++  printf("[xApp]: Successfully received CONTROL response (%s)\n", failed ? "FAILURE" : "ACK");
++
++  sm_ans_xapp_t ans = {.success = !failed};
++  if(failed)
++    ans.u.reason = "RIC CONTROL FAILURE received (see last_ctrl_outcome_xapp_api())";
+   return ans;
+ }
+ 
++size_t last_ctrl_outcome_e42_xapp(e42_xapp_t* xapp, uint8_t* buf, size_t len, bool* failed, int* cause_present, int* cause_value)
++{
++  assert(xapp != NULL);
++  lock_guard(&xapp->sync.mtx_sync);
++  if(failed != NULL)
++    *failed = xapp->ctrl_failed;
++  if(cause_present != NULL)
++    *cause_present = xapp->ctrl_cause_present;
++  if(cause_value != NULL)
++    *cause_value = xapp->ctrl_cause_value;
++  if(buf != NULL && len > 0 && xapp->ctrl_outcome.len > 0)
++    memcpy(buf, xapp->ctrl_outcome.buf, xapp->ctrl_outcome.len < len ? xapp->ctrl_outcome.len : len);
++  return xapp->ctrl_outcome.len;
++}
++
+ 
+ bool connected_e42_xapp( e42_xapp_t* xapp)
+ {
+diff --git a/src/xApp/e42_xapp.h b/src/xApp/e42_xapp.h
+index d8f762326f546d23387b0582d35dc2dc5df686e0..d564a2c10ddb5ac8b9ef85c2a80b656b2f5c3cd2 100644
+--- a/src/xApp/e42_xapp.h
++++ b/src/xApp/e42_xapp.h
+@@ -95,6 +95,14 @@ typedef struct e42_xapp_s
+   // DB handler
+   db_xapp_t db;
+ 
++  // Result of the last RIC CONTROL procedure. Written by the event-loop thread
++  // (ack/failure handler) before it signals `sync`, read by the UI thread
++  // after the wake-up (the sync mutex orders the accesses).
++  bool ctrl_failed;
++  int ctrl_cause_present; // cause_e (only if ctrl_failed)
++  int ctrl_cause_value;   // value of the cause choice (only if ctrl_failed)
++  byte_array_t ctrl_outcome; // SM-encoded control outcome, len == 0 if none
++
+   pthread_mutex_t conn_mtx;
+   atomic_bool connected;
+   atomic_bool stopped;
+@@ -105,6 +113,10 @@ e42_xapp_t* init_e42_xapp(fr_args_t const* args);
+ 
+ bool connected_e42_xapp( e42_xapp_t* xapp);
+ 
++// Outcome of the last control_sm_sync_xapp(): copies at most len bytes of the
++// raw SM control outcome into buf and returns its full length.
++size_t last_ctrl_outcome_e42_xapp(e42_xapp_t* xapp, uint8_t* buf, size_t len, bool* failed, int* cause_present, int* cause_value);
++
+ // Blocking call
+ void start_e42_xapp(e42_xapp_t* xapp);
+ 
+diff --git a/src/xApp/e42_xapp_api.c b/src/xApp/e42_xapp_api.c
+index 4583496f6520623f1c929407eb743502720aff8b..b28a51760823d2afc3161044f2d1b3cafd8dc9cf 100644
+--- a/src/xApp/e42_xapp_api.c
++++ b/src/xApp/e42_xapp_api.c
+@@ -191,6 +191,12 @@ void rm_report_sm_xapp_api(int const handle)
+   rm_report_sm_sync_xapp(xapp, handle);
+ }
+ 
++size_t last_ctrl_outcome_xapp_api(uint8_t* buf, size_t len, bool* failed, int* cause_present, int* cause_value)
++{
++  assert(xapp != NULL);
++  return last_ctrl_outcome_e42_xapp(xapp, buf, len, failed, cause_present, cause_value);
++}
++
+ sm_ans_xapp_t control_sm_xapp_api(global_e2_node_id_t* id, uint32_t ran_func_id, void* wr)
+ {
+   assert(xapp != NULL);
+diff --git a/src/xApp/e42_xapp_api.h b/src/xApp/e42_xapp_api.h
+index eaa2c16aad3205a00bc1b468e4b84a4f84f17b94..5acc0f7535a9c18156cd4cb98a86c33c1242b20a 100644
+--- a/src/xApp/e42_xapp_api.h
++++ b/src/xApp/e42_xapp_api.h
+@@ -73,8 +73,15 @@ void rm_report_sm_xapp_api(int const handle);
+ 
+ // Send control message
+ // return void but sm_ag_if_ans_ctrl_t should be returned. Add it in the future if needed
++// .success is false if the E2 node answered with RIC CONTROL FAILURE.
+ sm_ans_xapp_t control_sm_xapp_api(global_e2_node_id_t* id, uint32_t rf_id, void* wr);
+ 
++// Outcome of the last control_sm_xapp_api() call: copies at most len bytes of
++// the raw (SM-encoded) RIC control outcome into buf and returns its full
++// length (0 = none). *failed = RIC CONTROL FAILURE received; *cause_present /
++// *cause_value = E2AP cause choice / value of the failure. Pointers may be NULL.
++size_t last_ctrl_outcome_xapp_api(uint8_t* buf, size_t len, bool* failed, int* cause_present, int* cause_value);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/xApp/msg_handler_xapp.c b/src/xApp/msg_handler_xapp.c
+index e654ea8e34ecf2046cfba055d5932607d0e8e263..a17eb25ebfbb3d562bbe50bb4815fd0f1943b54c 100644
+--- a/src/xApp/msg_handler_xapp.c
++++ b/src/xApp/msg_handler_xapp.c
+@@ -292,6 +292,16 @@ sm_ind_data_t ind_sm_payload(ric_indication_t const* src)
+ 
+   printf("[xApp]: CONTROL ACK rx\n");
+ 
++  // Store the outcome for the UI thread (read after signal_sync_ui)
++  {
++    lock_guard(&xapp->sync.mtx_sync);
++    xapp->ctrl_failed = false;
++    free_byte_array(xapp->ctrl_outcome);
++    xapp->ctrl_outcome = (byte_array_t){0};
++    if(ack->control_outcome != NULL && ack->control_outcome->len > 0)
++      xapp->ctrl_outcome = copy_byte_array(*ack->control_outcome);
++  }
++
+   // A pending event is created along with a timer of 5000 ms,
+   // after which an event will be generated
+   pending_event_xapp_t ev = {.ev = E42_RIC_CONTROL_REQUEST_PENDING_EVENT, .id = rv.val.id };
+@@ -322,6 +332,18 @@ sm_ind_data_t ind_sm_payload(ric_indication_t const* src)
+ 
+   printf("[xApp]: CONTROL FAILURE rx\n");
+ 
++  // Store the outcome for the UI thread (read after signal_sync_ui)
++  {
++    lock_guard(&xapp->sync.mtx_sync);
++    xapp->ctrl_failed = true;
++    xapp->ctrl_cause_present = failure->cause.present;
++    xapp->ctrl_cause_value = failure->cause.ricRequest; // union: same storage for every cause type
++    free_byte_array(xapp->ctrl_outcome);
++    xapp->ctrl_outcome = (byte_array_t){0};
++    if(failure->control_outcome != NULL && failure->control_outcome->len > 0)
++      xapp->ctrl_outcome = copy_byte_array(*failure->control_outcome);
++  }
++
+   // A pending event is created along with a timer of 5000 ms,
+   // after which an event will be generated
+   pending_event_xapp_t ev = {.ev = E42_RIC_CONTROL_REQUEST_PENDING_EVENT, .id = rv.val.id };
+@@ -602,15 +624,19 @@ e2ap_msg_t e2ap_handle_e42_ric_control_request_xapp(e42_xapp_t* xapp, const e2ap
+   byte_array_t ba_msg = e2ap_enc_e42_control_request_xapp(&xapp->ap,(  e42_ric_control_request_t* ) cr);
+   defer({ free_byte_array(ba_msg) ;}; );
+ 
+-  e2ap_send_bytes_xapp(&xapp->ep, ba_msg);
+-
+-  printf("[xApp]: CONTROL-REQUEST tx \n");
+-
++  // Register the pending event BEFORE sending: a fast E2 node can answer
++  // (ACK/FAILURE handled on the event-loop thread, which removes this event)
++  // before this thread would otherwise have added it -> rb-tree extract of a
++  // missing key -> SIGSEGV in Release builds (asserts compiled out).
+   pending_event_xapp_t ev = {.ev = E42_RIC_CONTROL_REQUEST_PENDING_EVENT,
+     .id = cr->ctrl_req.ric_id,
+     .wait_ms = 10000};
+   add_pending_event_xapp(xapp, &ev);
+ 
++  e2ap_send_bytes_xapp(&xapp->ep, ba_msg);
++
++  printf("[xApp]: CONTROL-REQUEST tx \n");
++
+ 
+   e2ap_msg_t ans = {.type = NONE_E2_MSG_TYPE};
+   return ans;
+diff --git a/src/xApp/swig/swig_wrapper.cpp b/src/xApp/swig/swig_wrapper.cpp
+index fdd45ee9031bab123dc4d7982a821a32bf4547c1..4cd8accc7cf6b20af6fac343b5e69302d91f7a0e 100644
+--- a/src/xApp/swig/swig_wrapper.cpp
++++ b/src/xApp/swig/swig_wrapper.cpp
+@@ -430,6 +430,12 @@ void control_slice_sm(global_e2_node_id_t* id, slice_ctrl_msg_t* ctrl)
+                   ", deadline " << edf_sli->deadline <<
+                   ", guaranteed_prbs " << edf_sli->guaranteed_prbs <<
+                   ", max_replenish " << edf_sli->max_replenish << '\n';
++      } else if (p->type == SLICE_ALG_SM_V0_RATIO) {
++        ratio_slice_t *r = &p->u.ratio;
++        std::cout << "ADD RATIO DL SLICE: id " << s->id <<
++                  ", min_ratio " << (unsigned)r->min_ratio <<
++                  ", dedicated_ratio " << (unsigned)r->dedicated_ratio <<
++                  ", max_ratio " << (unsigned)r->max_ratio << '\n';
+       } else assert(0 != 0 && "Unknow slice algo type");
+     }
+   } else if(ctrl->type == SLICE_CTRL_SM_V0_UE_SLICE_ASSOC){
+diff --git a/src/xApp/sync_ui.c b/src/xApp/sync_ui.c
+index bc837d8722791674cc18e77c03c2094c37506095..1c0ad4c32fc2920d50da8b924f6dd48eb87bde4f 100644
+--- a/src/xApp/sync_ui.c
++++ b/src/xApp/sync_ui.c
+@@ -68,8 +68,9 @@ void cond_wait_sync_ui(sync_ui_t* s, uint32_t wait_ms)
+ 
+   pthread_mutex_lock(&s->mtx_sync);
+ 
+-  s->flag_sync = false;
+-  s->msg_ack = false;
++  // Do NOT reset flag_sync here: the answer may already have been signalled
++  // (fast E2 node) before this thread got the mutex -> lost wake-up. The flag
++  // is consumed (reset) below instead.
+   struct timespec ts = {0};
+   int rc = clock_gettime(CLOCK_REALTIME, &ts);
+   assert(rc == 0);
+@@ -82,6 +83,7 @@ void cond_wait_sync_ui(sync_ui_t* s, uint32_t wait_ms)
+   assert(rc != ETIMEDOUT && "Timeout. No response from the E2 Node received, and neither from epoll. Unforeseen path");
+   assert(rc == 0);
+ 
++  s->flag_sync = false; // consume the wake-up
+   pthread_mutex_unlock(&s->mtx_sync);
+ 
+   assert(s->msg_ack == true && "No response to subscription from the RIC received\n" );
+diff --git a/test/rnd/fill_rnd_data_slice.c b/test/rnd/fill_rnd_data_slice.c
+index 469a950d3321b472f8994738f3de75a68eb837d0..34714f91252c9d7add68271c6888bb7db756e23e 100644
+--- a/test/rnd/fill_rnd_data_slice.c
++++ b/test/rnd/fill_rnd_data_slice.c
+@@ -167,6 +167,15 @@ void fill_ul_dl_slice(ul_dl_slice_conf_t* slice)
+     } else if (type == SLICE_ALG_SM_V0_EDF){
+       s->params.type =  SLICE_ALG_SM_V0_EDF; 
+       fill_edf_slice(&s->params.u.edf);
++    } else if (type == SLICE_ALG_SM_V0_RATIO){
++      s->params.type =  SLICE_ALG_SM_V0_RATIO; 
++      s->params.u.ratio.max_ratio = rand()%101;
++      s->params.u.ratio.min_ratio = s->params.u.ratio.max_ratio ? rand()%(s->params.u.ratio.max_ratio + 1) : 0;
++      s->params.u.ratio.dedicated_ratio = s->params.u.ratio.min_ratio ? rand()%(s->params.u.ratio.min_ratio + 1) : 0;
++      s->params.u.ratio.dl_bytes = rand();
++      s->params.u.ratio.dl_prbs = rand();
++      s->params.u.ratio.ul_bytes = rand();
++      s->params.u.ratio.ul_prbs = rand();
+     } else {
+       assert(0 != 0 && "Unknown type encountered");
+     }

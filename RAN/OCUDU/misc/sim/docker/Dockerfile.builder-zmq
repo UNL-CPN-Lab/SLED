@@ -1,0 +1,7 @@
+# Thin layer on the cached Arm builder: adds the ZeroMQ development files so OCUDU builds its ZMQ radio driver.
+# BASE defaults to the cached 2026-10-04 dgx2 image; on any other host build it from Dockerfile.base.arm64 with
+# --build-arg CUDA_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04 and pass it with --build-arg BASE=<tag> (README.md in this folder).
+ARG BASE=ocudu-cuda-builder:12.8-uhd48-arm64
+FROM ${BASE}
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends libzmq3-dev ccache     && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,287 @@
+--- /home/workstation/Documents/RAN_Research/vanilla-oai-baseline/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_ulsch.c	2026-07-30 11:46:48.831146809 -0500
++++ ran/as-built/openairinterface5g/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_ulsch.c	2026-07-05 19:48:44.000000000 -0500
+@@ -35,6 +35,156 @@
+ #include "utils.h"
+ #include <openair2/UTIL/OPT/opt.h>
+ #include "LAYER2/nr_rlc/nr_rlc_oai_api.h"
++// === UL SLICING: extern declarations for DL slice functions reused by UL ===
++extern void nr_store_dl_slice_info(gNB_MAC_INST *mac);
++extern void nr_get_ue_active_slice_list(gNB_MAC_INST *mac, frame_t frame, slot_t slot);
++extern void nr_slice_preprocess(gNB_MAC_INST *mac, frame_t frame, slot_t slot);
++
++#define UL_LCID_ACTIVE_WINDOW 200  // ~100ms at 0.5ms/slot - how long an LCID stays "active"
++
++// UL variant: uses per-LCID activity tracking to determine which slices are active.
++// When UL MAC PDUs are received, ul_lcid_active[lcid] is set to UL_LCID_ACTIVE_WINDOW.
++// Each slot, counters decay. Only slices with recently-active LCIDs are marked.
++static void nr_get_ue_active_slice_list_ul(gNB_MAC_INST *mac, frame_t frame, slot_t slot) {
++  NR_UEs_t *UE_info = &mac->UE_info;
++
++  UE_iterator(UE_info->connected_ue_list, UE) {
++    NR_UE_sched_ctrl_t *sched_ctrl = &UE->UE_sched_ctrl;
++
++    // Reset avail_slice_list
++    for (int l = 0; l <= MAX_NUM_SLICE; l++) {
++      sched_ctrl->avail_slice_list[l].sid = -1;
++      sched_ctrl->avail_slice_list[l].bytes = 0;
++    }
++
++    // Check if UE has any UL data pending
++    int ul_buffer = sched_ctrl->estimated_ul_buffer - sched_ctrl->sched_ul_bytes;
++    if (ul_buffer <= 0) {
++      sched_ctrl->avail_slice_list[0].sid = 0;
++      sched_ctrl->num_slice_d = 1;
++      continue;
++    }
++
++    // Decay per-LCID activity counters and detect active LCIDs
++    uint16_t slice_mapped[MAX_NUM_SLICE + 1] = {0};
++    uint32_t slice_bytes[MAX_NUM_SLICE + 1] = {0};
++    bool has_active_lcid = false;
++    int num_lc = seq_arr_size(&sched_ctrl->lc_config);
++
++    for (int i = 0; i < num_lc; ++i) {
++      const nr_lc_config_t *lc = seq_arr_at(&sched_ctrl->lc_config, i);
++      const int lcid = lc->lcid;
++
++      // Decay countdown
++      if (sched_ctrl->ul_lcid_active[lcid] > 0)
++        sched_ctrl->ul_lcid_active[lcid]--;
++
++      int16_t sid = sched_ctrl->dl_sl_info[lcid].sid;
++      if (sid > 0 && sid <= MAX_NUM_SLICE && sched_ctrl->ul_lcid_active[lcid] > 0) {
++        slice_mapped[sid] = 1;
++        slice_bytes[sid] += ul_buffer;  // Attribute UL buffer to active slice
++        has_active_lcid = true;
++      }
++    }
++
++    // Fallback: if no LCID has recent UL activity, mark all configured slices
++    if (!has_active_lcid) {
++      for (int i = 0; i < num_lc; ++i) {
++        const nr_lc_config_t *lc = seq_arr_at(&sched_ctrl->lc_config, i);
++        const int lcid = lc->lcid;
++        int16_t sid = sched_ctrl->dl_sl_info[lcid].sid;
++        if (sid > 0 && sid <= MAX_NUM_SLICE) {
++          slice_mapped[sid] = 1;
++          slice_bytes[sid] = ul_buffer;
++        }
++      }
++    }
++
++    // Build avail_slice_list from mapped slices
++    sched_ctrl->num_slice_d = 0;
++    int k = 0;
++    for (int i = 1; i <= MAX_NUM_SLICE; ++i) {
++      if (slice_mapped[i]) {
++        sched_ctrl->avail_slice_list[k].sid = i;
++        sched_ctrl->avail_slice_list[k].bytes = slice_bytes[i] > 0 ? slice_bytes[i] : ul_buffer;
++        sched_ctrl->num_slice_d++;
++        k++;
++      }
++    }
++
++    if (sched_ctrl->num_slice_d == 0) {
++      sched_ctrl->avail_slice_list[0].sid = 0;
++      sched_ctrl->num_slice_d = 1;
++    }
++
++    LOG_D(NR_MAC, "[UE %04x] UL slicing: num_lc=%d num_slice_d=%d ul_buffer=%d active_lcid=%d\n",
++          UE->rnti, num_lc, sched_ctrl->num_slice_d, ul_buffer, has_active_lcid);
++  }
++}
++/* UL hard isolation: deterministic weighted slot-to-slice assignment.
++ *
++ * v8.5.0 rework. The old code cycled slot % <all CONFIGURED slices>, while
++ * the UE cycles over its REGISTERED (established-DRB) slices — the two
++ * disagree whenever a PDU session is missing, and raw slot%N is unfair for
++ * TDD patterns whose UL slots sit at fixed indices. Both sides now use
++ * nr_ul_slice_index_for_slot() over the UE's ESTABLISHED data-DRB slices
++ * (sorted by sid) with policy max_ratio weights, so the mapping is
++ * per-UE-consistent, ratio-aware and fair for any TDD pattern.
++ *
++ * No fallback — if the owning slice has no data, the UE sends nothing on
++ * data LCIDs that slot (true hard isolation). */
++static void nr_ul_hard_slice_select(gNB_MAC_INST *mac, frame_t frame, slot_t slot) {
++  UE_iterator(mac->UE_info.connected_ue_list, UE) {
++    NR_UE_sched_ctrl_t *sched_ctrl = &UE->UE_sched_ctrl;
++    sched_ctrl->ul_hard_iso_active = false;
++
++    /* Collect this UE's established data-DRB slices (sorted by sid) —
++     * exactly the set the UE registers from the slice-hint MAC CEs. */
++    int sids[8];
++    uint8_t weights[8];
++    int num = 0;
++    for (int lcid = 4; lcid < NR_MAX_NUM_LCID && num < 8; lcid++) {
++      int16_t sid = sched_ctrl->dl_sl_info[lcid].sid;
++      if (sid <= 0 || sid > MAX_NUM_SLICE || !mac->SL_info.list[sid])
++        continue;
++      bool dup = false;
++      for (int i = 0; i < num; i++)
++        if (sids[i] == sid)
++          dup = true;
++      if (dup)
++        continue;
++      int r = mac->SL_info.list[sid]->spolicy.max_ratio;
++      sids[num] = sid;
++      weights[num] = (uint8_t)(r > 0 && r <= 255 ? r : 1);
++      num++;
++    }
++
++    if (num < 2) {
++      /* fewer than 2 established data slices: no hard isolation for this UE */
++      continue;
++    }
++
++    /* sort by sid (weights follow) to match the UE's registration order */
++    for (int i = 0; i < num - 1; i++)
++      for (int j = i + 1; j < num; j++)
++        if (sids[i] > sids[j]) {
++          int t = sids[i]; sids[i] = sids[j]; sids[j] = t;
++          uint8_t tw = weights[i]; weights[i] = weights[j]; weights[j] = tw;
++        }
++
++    int idx = nr_ul_slice_index_for_slot(frame, slot, &mac->frame_structure, weights, num);
++    if (idx < 0)
++      continue;
++
++    sched_ctrl->slice_for_this_sched = sids[idx];
++    sched_ctrl->ul_hard_iso_active = true;
++    sched_ctrl->alreadySched = false;
++    LOG_D(NR_MAC, "[UE %04x] UL hard isolation: %d.%d -> sid %d (idx=%d/%d)\n",
++          UE->rnti, frame, slot, sids[idx], idx, num);
++  }
++}
++// === END UL SLICING FUNCTIONS ===
++
+ 
+ //#define SRS_IND_DEBUG
+ 
+@@ -479,6 +629,7 @@
+ 
+           UE->mac_stats.ul.total_sdu_bytes += mac_len;
+           UE->mac_stats.ul.lc_bytes[lcid] += mac_len;
++          sched_ctrl->ul_lcid_active[lcid] = UL_LCID_ACTIVE_WINDOW;
+         }
+         T(T_GNB_MAC_LCID_UL, T_INT(UE->rnti), T_INT(frameP), T_INT(slot), T_INT(lcid), T_INT(mac_len * 8));
+         break;
+@@ -498,6 +649,7 @@
+           LOG_I(NR_MAC, "RNTI %04x LCID %d: ignoring %d bytes\n", UE->rnti, lcid, mac_len);
+         } else {
+           UE->mac_stats.ul.lc_bytes[lcid] += mac_len;
++          sched_ctrl->ul_lcid_active[lcid] = UL_LCID_ACTIVE_WINDOW;
+ 
+           nr_mac_rlc_data_ind(module_idP, UE->rnti, true, lcid, (char *)(pduP + mac_subheader_len), mac_len);
+ 
+@@ -1966,6 +2118,23 @@
+   int numUE = 0;
+   bool scheduled_something = false;
+ 
++  // === UL SLICE PRB ENFORCEMENT ===
++  int slice_max_prbs[MAX_NUM_SLICE + 1];
++  int slice_used_prbs[MAX_NUM_SLICE + 1];
++  int total_prbs = n_rb_sched[0];
++
++  for (int i = 0; i <= MAX_NUM_SLICE; i++) {
++    slice_used_prbs[i] = 0;
++    slice_max_prbs[i] = total_prbs;
++  }
++  if (nrmac->dl_num_slice > 1) {
++    for (int i = 0; i <= nrmac->dl_num_slice && nrmac->SL_info.list[i]; i++) {
++      slice_max_prbs[i] = (total_prbs * nrmac->SL_info.list[i]->spolicy.max_ratio) / 100;
++      LOG_D(NR_MAC, "UL Slice %d max_prbs=%d (ratio=%d%%)\n", i, slice_max_prbs[i], nrmac->SL_info.list[i]->spolicy.max_ratio);
++    }
++  }
++  // === END UL SLICE PRB INIT ===
++
+   /* Loop UE_list to calculate throughput and coeff */
+   UE_iterator(UE_list, UE) {
+ 
+@@ -2174,6 +2343,23 @@
+     while (rbStart + available_rb < bi.bwpSize && !(rballoc_mask[rbStart + bi.bwpStart + available_rb] & slbitmap) && available_rb < max_rbSize)
+       available_rb++;
+ 
++    // === UL SLICE PRB LIMIT ===
++    /* Skipped under hard isolation: the slot ownership IS the policy there
++     * (TDM-style full BWP per slot), and capping on top of slot weighting
++     * would double-penalize and can starve keep-alive grants entirely. */
++    if (nrmac->dl_num_slice > 1 && !sched_ctrl->ul_hard_iso_active) {
++      int sid = sched_ctrl->slice_for_this_sched;
++      if (sid >= 0 && sid <= MAX_NUM_SLICE) {
++        int slice_remaining = slice_max_prbs[sid] - slice_used_prbs[sid];
++        if (slice_remaining < (int)available_rb) {
++          LOG_D(NR_MAC, "[UE %04x] UL Slice %d: capping available_rb %d -> %d\n",
++                iterator->UE->rnti, sid, available_rb, (slice_remaining > 0) ? slice_remaining : 0);
++          available_rb = (slice_remaining > 0) ? slice_remaining : 0;
++        }
++      }
++    }
++    // === END UL SLICE LIMIT ===
++
+     if (rbStart + min_rb > bi.bwpSize || available_rb < min_rb) {
+       reset_beam_status(&nrmac->beam_info, frame, slot, iterator->UE->UE_beam_index, slots_per_frame, dci_beam.new_beam);
+       reset_beam_status(&nrmac->beam_info, sched_frame, sched_slot, iterator->UE->UE_beam_index, slots_per_frame, beam.new_beam);
+@@ -2285,6 +2471,18 @@
+     post_process_ulsch(nrmac, pp_pusch, iterator->UE, &sched);
+ 
+     n_rb_sched[beam.idx] -= sched.rbSize;
++
++    // === UL SLICE PRB TRACKING ===
++    if (nrmac->dl_num_slice > 1) {
++      int sid = sched_ctrl->slice_for_this_sched;
++      if (sid >= 0 && sid <= MAX_NUM_SLICE) {
++        slice_used_prbs[sid] += sched.rbSize;
++        LOG_D(NR_MAC, "[UE %04x] UL Slice %d: allocated %d PRBs, used=%d/%d\n",
++              iterator->UE->rnti, sid, sched.rbSize, slice_used_prbs[sid], slice_max_prbs[sid]);
++      }
++    }
++    // === END UL SLICE TRACKING ===
++
+     for (int rb = bi.bwpStart; rb < sched.rbSize; rb++)
+       rballoc_mask[rb + sched.rbStart] |= slbitmap;
+ 
+@@ -2702,6 +2900,44 @@
+     int len[num_beams];
+     for (int i = 0; i < num_beams; i++)
+       len[i] = rb_len;
++    // === UL SLICE PREPROCESSING ===
++    if (nr_mac->dl_num_slice > 1) {
++      nr_store_dl_slice_info(nr_mac);
++      // UL hard isolation: deterministic weighted slot-to-slice using the
++      // PUSCH frame+slot over each UE's established data-DRB slices
++      nr_ul_hard_slice_select(nr_mac, next->f, next->s);
++
++      // Set UL slice hint for UEs with multiple active data LCIDs
++      UE_iterator(nr_mac->UE_info.connected_ue_list, UE) {
++        NR_UE_sched_ctrl_t *sc = &UE->UE_sched_ctrl;
++        // Skip if UE just connected (wait for data plane to stabilize)
++        sc->ul_hint_cooldown = sc->ul_hint_cooldown > 0 ? sc->ul_hint_cooldown - 1 : 0;
++        if (sc->ul_hint_cooldown > 0) {
++          sc->ul_slice_hint_pending = -1;
++          continue;
++        }
++        // Count data LCIDs (>=4) configured for this UE
++        int data_lcids = 0;
++        int num_lc = seq_arr_size(&sc->lc_config);
++        for (int i = 0; i < num_lc; ++i) {
++          const nr_lc_config_t *lc = seq_arr_at(&sc->lc_config, i);
++          if (lc->lcid >= 4)
++            data_lcids++;
++        }
++        // Send hint whenever UE has multiple data LCIDs and a slice is selected
++        // The UE uses these to register slice->LCID mapping (idempotent)
++        if (data_lcids > 1 && sc->slice_for_this_sched > 0) {
++          sc->ul_slice_hint_pending = sc->slice_for_this_sched;
++          sc->ul_slice_hint_slot = 0;  // Not used for slot matching anymore
++          LOG_D(NR_MAC, "[UE %04x] UL slice hint set to %d (data_lcids=%d)\n",
++                UE->rnti, sc->ul_slice_hint_pending, data_lcids);
++        } else {
++          sc->ul_slice_hint_pending = -1;
++        }
++      }
++    }
++    // === END UL SLICE PREPROCESSING ===
++
+     /* proportional fair scheduling algorithm */
+     int sched = pf_ul(nr_mac, pp_pusch, tda, tda_info, nr_mac->UE_info.connected_ue_list, max_dci, num_beams, len);
+     LOG_D(NR_MAC, "run pf_ul() at %4d.%2d with tda %d k2 %d (ULSCH at %4d.%2d) scheduled %d last_dl %d\n", frame, slot, tda, k2, next->f, next->s, sched, last_dl);

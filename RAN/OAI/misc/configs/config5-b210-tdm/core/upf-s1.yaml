@@ -1,0 +1,35 @@
+logger:
+  file: /var/log/open5gs/upf-s1.log
+
+global:
+  max:
+    ue: 1024
+
+upf:
+  pfcp:
+    server:
+      - address: 10.55.0.11
+  gtpu:
+    server:
+      - address: 10.55.0.11
+        advertise: 10.55.0.11
+  session:
+    # TWO DNNs on one UPF, one TUN, separate address pools.
+    #
+    # srsapn1 = audrey's USRP UE. Kept on 10.45.0.x so its tunnel IPs, and every
+    #           script that hardcodes them, keep working unchanged.
+    - subnet: 10.45.0.1/16
+      dnn: srsapn1
+      dev: ogstun1
+    # srsapn  = the Pixel 6a. Its APN is literally "srsapn" and Android refuses a
+    #           `content update` rewrite of the carriers table, so the network
+    #           serves the handset's name rather than fighting it. It needs its
+    #           OWN pool: two DNNs sharing one subnet makes the UPF report
+    #           "All IP addresses in all subnets are occupied".
+    - subnet: 10.44.0.1/16
+      dnn: srsapn
+      dev: ogstun1
+  metrics:
+    server:
+      - address: 10.55.0.11
+        port: 9090

@@ -1,0 +1,15 @@
+version = 1
+
+[[annotations]]
+path = [
+    "**/*.md",
+    "**/*.mdx",
+]
+SPDX-FileCopyrightText = "Copyright (C) 2021-2026 Software Radio Systems Limited"
+SPDX-License-Identifier = "BSD-3-Clause-Open-MPI"
+
+# Vendored third-party library (VkFFT), kept under its original MIT license.
+[[annotations]]
+path = ["lib/phy/cuda/external/vkfft/**"]
+SPDX-FileCopyrightText = "Copyright (c) 2020 - present Dmitrii Tolmachev <dtolm96@gmail.com>"
+SPDX-License-Identifier = "MIT"

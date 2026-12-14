@@ -1,0 +1,114 @@
+From 4fa82797834044759deaace9857575aea2662e99 Mon Sep 17 00:00:00 2001
+From: Avhi <abiswas3@huskers.unl.edu>
+Date: Wed, 4 Nov 2026 01:48:42 -0600
+Subject: [PATCH] UE: CQI from the configured cqi-Table (table2 for 256QAM)
+
+L1 passes the precoded CSI-RS SINR and MAC maps it to the CQI of the configured table; before, the UE reported table1 CQI when the gNB
+had configured table2 (Rel-18 38.214 5.2.2.1). (sim-vc2 patch 0006)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011j1woK79mqs5AwfuhAg8sU
+---
+ openair1/PHY/NR_UE_TRANSPORT/csi_rx.c        |  1 +
+ openair2/LAYER2/NR_MAC_UE/mac_defs.h         |  3 +-
+ openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c | 30 ++++++++++++++++++--
+ 3 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/openair1/PHY/NR_UE_TRANSPORT/csi_rx.c b/openair1/PHY/NR_UE_TRANSPORT/csi_rx.c
+index 38fa7078..e6d81348 100644
+--- a/openair1/PHY/NR_UE_TRANSPORT/csi_rx.c
++++ b/openair1/PHY/NR_UE_TRANSPORT/csi_rx.c
+@@ -1332,6 +1332,7 @@ void nr_ue_csi_rs_procedures(PHY_VARS_NR_UE *ue,
+       .i_1_3 = pmi.i_1_3,
+       .i_2 = pmi.i_2,
+       .cqi = cqi,
++      .sinr_dB = precoded_sinr_dB, // MAC maps it to the CQI of the configured cqi-Table (table2, TS 38.214 5.2.2.1)
+       .radiolink_monitoring = RLM_no_monitoring, // TODO do be activated in case of RLM based on CSI-RS
+   };
+   fapi_nr_rx_indication_t rx_ind;
+diff --git a/openair2/LAYER2/NR_MAC_UE/mac_defs.h b/openair2/LAYER2/NR_MAC_UE/mac_defs.h
+index 68ace14d..2529e853 100644
+--- a/openair2/LAYER2/NR_MAC_UE/mac_defs.h
++++ b/openair2/LAYER2/NR_MAC_UE/mac_defs.h
+@@ -432,7 +432,8 @@ typedef struct {
+   uint8_t i_1_2;
+   uint8_t i_1_3;
+   uint8_t i_2;
+-  uint8_t cqi;
++  uint8_t cqi; // CQI index of TS 38.214 Table 5.2.2.1-2 (cqi-Table table1), from L1
++  int sinr_dB; // precoded CSI-RS SINR from L1, for the CQI of cqi-Table table2
+ } NR_CSIRS_meas_t;
+ 
+ typedef enum ta_type {
+diff --git a/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c b/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
+index e5238553..ab829711 100644
+--- a/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
++++ b/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
+@@ -1736,6 +1736,7 @@ void nr_ue_process_l1_measurements(NR_UE_MAC_INST_t *mac, frame_t frame, int slo
+     mac->csirs_measurements.i_1_3 = l1_measurements->i_1_3;
+     mac->csirs_measurements.i_2 = l1_measurements->i_2;
+     mac->csirs_measurements.cqi = l1_measurements->cqi;
++    mac->csirs_measurements.sinr_dB = (int)l1_measurements->sinr_dB;
+     mac->csirs_measurements.ri = l1_measurements->rank_indicator;
+   }
+   nr_mac_rrc_meas_ind_ue(mac->ue_id,
+@@ -3117,6 +3118,30 @@ static uint16_t pack_pmi_x1(int pmi_x1_bitlen, uint8_t i_1_1, uint8_t i_1_2, uin
+   return ((uint16_t)i_1_1 << (bits_12 + bits_13)) | ((uint16_t)i_1_2 << bits_13) | (uint16_t)i_1_3;
+ }
+ 
++/* CQI index to report for the cqi-Table of the CSI report (TS 38.214 5.2.2.1: the CQI index is taken from Table 5.2.2.1-2 for
++ * table1 and from Table 5.2.2.1-3 for table2). L1 (nr_csi_rs_cqi_estimation) gives the Table 5.2.2.1-2 index from SINR thresholds.
++ * For table2, entries 1-12 have the same modulation and code rate as table1 entries 1, 3, 5, 7-14 and the same spectral
++ * efficiency as table1 entry 15 (5.5547), so they are mapped through table1 (table1 entries without an exact match go to the next
++ * lower table2 entry). Entries 13-15 (256QAM, code rate 797, 885, 948 / 1024) lie above the range of table1; they use SINR
++ * thresholds of 21, 23 and 25 dB. These three values are an engineering choice, not from the specification or a measured BLER
++ * curve: they extend the table1 thresholds of nr_csi_rs_cqi_estimation (about 2 dB per 0.6-0.7 bit/s/Hz near its top).
++ * Before this, the UE always reported the table1 index: with cqi-Table table2 the gNB read table1 CQI 15 as 256QAM 948/1024
++ * and over the air 46 % of first DL transmissions failed (OCUDU gNB, DGX rig, 2026-11-02). Other tables: table1 index. */
++static uint8_t cqi_for_configured_table(const struct NR_CSI_ReportConfig *csi_reportconfig, uint8_t cqi_table1, int sinr_dB)
++{
++  if (!csi_reportconfig->cqi_Table || *csi_reportconfig->cqi_Table != NR_CSI_ReportConfig__cqi_Table_table2 || cqi_table1 == 0)
++    return cqi_table1;
++  static bool logged = false;
++  if (!logged) {
++    LOG_I(NR_MAC, "CSI report %ld: cqi-Table table2, CQI reported from TS 38.214 Table 5.2.2.1-3\n", csi_reportconfig->reportConfigId);
++    logged = true;
++  }
++  if (cqi_table1 == 15) // 64QAM 948/1024 = table2 entry 12 (256QAM 711/1024), unless the SINR allows a higher 256QAM entry
++    return sinr_dB > 25 ? 15 : sinr_dB > 23 ? 14 : sinr_dB > 21 ? 13 : 12;
++  static const uint8_t table1_to_table2[15] = {0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11};
++  return table1_to_table2[cqi_table1];
++}
++
+ static nfapi_nr_ue_csi_payload_t get_csirs_RI_PMI_CQI_payload(NR_UE_MAC_INST_t *mac,
+                                                               const struct NR_CSI_ReportConfig *csi_reportconfig,
+                                                               const NR_CSI_ResourceConfigId_t csi_ResourceConfigId,
+@@ -3154,6 +3179,7 @@ static nfapi_nr_ue_csi_payload_t get_csirs_RI_PMI_CQI_payload(NR_UE_MAC_INST_t *
+       const int pmi_x1_bitlen = csi_report->csi_meas_bitlen.pmi_x1_bitlen[ri];
+       const int pmi_x2_bitlen = csi_report->csi_meas_bitlen.pmi_x2_bitlen[ri];
+       const int cqi_bitlen = csi_report->csi_meas_bitlen.cqi_bitlen[ri];
++      const uint8_t cqi = cqi_for_configured_table(csi_reportconfig, mac->csirs_measurements.cqi, mac->csirs_measurements.sinr_dB);
+       int padding_bitlen = 0;
+ 
+       // Reconstruct X1 from the separate i_1,1 / i_1,2 / i_1,3 fields; X2 is just i_2.
+@@ -3166,7 +3192,7 @@ static nfapi_nr_ue_csi_payload_t get_csirs_RI_PMI_CQI_payload(NR_UE_MAC_INST_t *
+         p1_bits = cri_bitlen + ri_bitlen + cqi_bitlen;
+         p2_bits = pmi_x1_bitlen + pmi_x2_bitlen;
+         temp_payload_1 = ((uint64_t)0 /* cri */ << (cqi_bitlen + ri_bitlen)) | ((uint64_t)ri << cqi_bitlen)
+-                         | (uint64_t)mac->csirs_measurements.cqi;
++                         | (uint64_t)cqi;
+         temp_payload_2 = ((uint64_t)pmi_x1 << pmi_x2_bitlen) | (uint64_t)pmi_x2;
+       } else {
+         p1_bits = nr_get_csi_bitlen(csi_report);
+@@ -3174,7 +3200,7 @@ static nfapi_nr_ue_csi_payload_t get_csirs_RI_PMI_CQI_payload(NR_UE_MAC_INST_t *
+         temp_payload_1 = ((uint64_t)0 /* cri */ << (cqi_bitlen + pmi_x2_bitlen + pmi_x1_bitlen + padding_bitlen + ri_bitlen))
+                          | ((uint64_t)ri << (cqi_bitlen + pmi_x2_bitlen + pmi_x1_bitlen + padding_bitlen))
+                          | ((uint64_t)pmi_x1 << (cqi_bitlen + pmi_x2_bitlen)) | ((uint64_t)pmi_x2 << cqi_bitlen)
+-                         | (uint64_t)mac->csirs_measurements.cqi;
++                         | (uint64_t)cqi;
+       }
+ 
+       temp_payload_1 = reverse_bits(temp_payload_1, p1_bits);
+-- 
+2.34.1
+

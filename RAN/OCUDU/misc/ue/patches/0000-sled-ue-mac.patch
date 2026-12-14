@@ -1,0 +1,328 @@
+diff --git a/openair2/LAYER2/NR_MAC_COMMON/nr_mac.h b/openair2/LAYER2/NR_MAC_COMMON/nr_mac.h
+index bbe7489c..5981012a 100644
+--- a/openair2/LAYER2/NR_MAC_COMMON/nr_mac.h
++++ b/openair2/LAYER2/NR_MAC_COMMON/nr_mac.h
+@@ -127,6 +127,14 @@ typedef struct {
+   uint8_t R2: 2;    // octet 2 [7:6]
+ } __attribute__ ((__packed__)) NR_SINGLE_ENTRY_PHR_MAC_CE;
+ 
++// Custom MAC CE: UL slice hint (gNB -> UE)
++// Contains slice ID (for logging) and target LCID (for LCP filtering)
++typedef struct {
++  uint8_t SLICE_ID;    // Slice ID (informational)
++  uint8_t TARGET_LCID; // LCID to prioritize for UL (0xFF = drain all)
++  uint8_t TARGET_SLOT;  // (sched_frame * slots_per_frame + sched_slot) % 256
++} __attribute__((__packed__)) NR_MAC_CE_SLICE_HINT;
++
+ 
+ // SP ZP CSI-RS Resource Set Activation/Deactivation MAC CE
+ // 38.321 ch. 6.1.3.19
+@@ -350,6 +358,7 @@ typedef struct {
+ #define DL_SCH_LCID_DCCH1                          0x02
+ #define DL_SCH_LCID_DTCH                           0x04
+ #define DL_SCH_LCID_RECOMMENDED_BITRATE            0x2F
++#define DL_SCH_LCID_SLICE_HINT                     0x2E  // Custom: UL slice hint (reserved LCID 46)
+ #define DL_SCH_LCID_SP_ZP_CSI_RS_RES_SET_ACT       0x30
+ #define DL_SCH_LCID_PUCCH_SPATIAL_RELATION_ACT     0x31
+ #define DL_SCH_LCID_SP_SRS_ACTIVATION              0x32
+diff --git a/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.c b/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.c
+index d47d7033..7ea0df5e 100644
+--- a/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.c
++++ b/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.c
+@@ -5443,3 +5443,65 @@ uint16_t nr_pdcch_monitoring_symbols_mask(const BIT_STRING_t *symbols_in_slot, u
+               NR_SYMBOLS_PER_SLOT);
+   return (symbols_in_slot->buf[0] << (sps - 8)) | (symbols_in_slot->buf[1] >> (16 - sps));
+ }
++
++/* === UL slicing: shared deterministic weighted slot->slice mapping ===
++ * Called by BOTH the gNB UL scheduler and the UE LCP filter with identical
++ * inputs, so the per-slot slice assignment agrees on both sides without any
++ * per-slot signalling.
++ *
++ * (frame, slot) must be the PUSCH frame/slot. The mapping indexes UL-capable
++ * slots by their rank inside the frame (fair for any TDD pattern, unlike a
++ * raw slot%N which skews when UL slots sit at fixed indices). Weights are
++ * reduced by their GCD so bursts stay short (60/30/10 -> 6/3/1).
++ *
++ * Returns index in [0,num) of the slice owning this slot, or -1 if the slot
++ * is not UL-capable or inputs are invalid. */
++static int ul_slice_gcd(int a, int b)
++{
++  while (b) {
++    int t = a % b;
++    a = b;
++    b = t;
++  }
++  return a > 0 ? a : 1;
++}
++
++int nr_ul_slice_index_for_slot(int frame, int slot, const frame_structure_t *fs, const uint8_t *weights, int num)
++{
++  if (num < 1 || !fs || fs->numb_slots_frame <= 0)
++    return -1;
++
++  int rank = -1, k = 0;
++  for (int s = 0; s < fs->numb_slots_frame; s++) {
++    if (fs->frame_type == TDD && !is_ul_slot(s, fs))
++      continue;
++    if (s == slot)
++      rank = k;
++    k++;
++  }
++  if (rank < 0 || k == 0)
++    return -1;
++
++  int w[8];
++  int g = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    w[i] = weights[i] > 0 ? weights[i] : 1;
++    g = ul_slice_gcd(g > 0 ? g : w[i], w[i]);
++  }
++  int sumw = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    w[i] /= g;
++    sumw += w[i];
++  }
++  if (sumw <= 0)
++    return -1;
++
++  uint32_t pos = ((uint32_t)frame * (uint32_t)k + (uint32_t)rank) % (uint32_t)sumw;
++  int cum = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    cum += w[i];
++    if ((int)pos < cum)
++      return i;
++  }
++  return num - 1;
++}
+diff --git a/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.h b/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.h
+index 0101d13a..09ba6518 100644
+--- a/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.h
++++ b/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.h
+@@ -414,4 +414,9 @@ bool nr_pcch_type2_po_mo_in_range(int frame, int slot, int slots_per_frame, int
+ uint16_t nr_pdcch_monitoring_symbols_mask(const BIT_STRING_t *symbols_in_slot, uint8_t sps);
+ 
+ uint8_t getNRBG(uint16_t bwp_size, uint16_t bwp_start, long rbg_size_config);
++
++/* UL slicing: deterministic weighted UL-slot -> slice index, shared by gNB
++ * scheduler and UE LCP filter so both sides agree without signalling.
++ * (frame,slot) = PUSCH occasion; weights sorted by slice_id. -1 if not UL. */
++int nr_ul_slice_index_for_slot(int frame, int slot, const frame_structure_t *fs, const uint8_t *weights, int num);
+ #endif
+diff --git a/openair2/LAYER2/NR_MAC_UE/config_ue.c b/openair2/LAYER2/NR_MAC_UE/config_ue.c
+index 1676366a..c5887069 100644
+--- a/openair2/LAYER2/NR_MAC_UE/config_ue.c
++++ b/openair2/LAYER2/NR_MAC_UE/config_ue.c
+@@ -1047,6 +1047,11 @@ static void configure_logicalChannelBearer(NR_UE_MAC_INST_t *mac,
+         } else { /* DRB */
+           AssertFatal(mac_lc_config, "When establishing a DRB, LogicalChannelConfig should be mandatorily present\n");
+           nr_configure_lc_config(mac, lc_info, mac_lc_config, rb);
++          // Set slice_id for UL slice hint filtering
++          // Maps DRB identity to gNB slice numbering: DRB N -> slice N+1
++          NR_DRB_Identity_t drb_id = rlc_bearer->servedRadioBearer->choice.drb_Identity;
++          lc_info->slice_id = (uint8_t)(drb_id + 1);
++          LOG_I(NR_MAC, "[UE] LCID %d (DRB %ld) assigned slice_id=%d\n", lc_identity, drb_id, lc_info->slice_id);
+         }
+         ASN_SEQUENCE_ADD(&mac->lc_ordered_list, lc_info);
+       }
+diff --git a/openair2/LAYER2/NR_MAC_UE/mac_defs.h b/openair2/LAYER2/NR_MAC_UE/mac_defs.h
+index fd6f7f54..68ace14d 100644
+--- a/openair2/LAYER2/NR_MAC_UE/mac_defs.h
++++ b/openair2/LAYER2/NR_MAC_UE/mac_defs.h
+@@ -467,6 +467,7 @@ typedef struct nr_lcordered_info_s {
+   bool lc_SRMask;
+   nr_lcid_rb_t rb;
+   bool rb_suspended;
++  uint8_t slice_id;  // Slice ID for this LC (for UL slice hint filtering)
+ } nr_lcordered_info_t;
+ 
+ typedef struct {
+@@ -640,6 +641,12 @@ typedef struct NR_UE_MAC_INST_s {
+   NR_TimeAlignmentTimer_t timeAlignmentTimerCommon;
+   NR_timer_t time_alignment_timer;
+ 
++  // Persistent UL slice config (registered via MAC CE from gNB)
++  int8_t ul_slice_count;       // Number of registered slice LCIDs (0 = no slicing)
++  uint8_t ul_slice_lcids[8];   // LCIDs for each slice, sorted by slice_id
++  uint8_t ul_slice_ids[8];     // Corresponding slice IDs (for sorted insertion)
++  uint8_t ul_slice_weights[8]; // Policy weights (max_ratio) carried in the hint CE
++
+   //SIDELINK MAC PARAMETERS
+   sl_nr_ue_mac_params_t *SL_MAC_PARAMS;
+   // PUCCH closed loop power control state
+diff --git a/openair2/LAYER2/NR_MAC_UE/main_ue_nr.c b/openair2/LAYER2/NR_MAC_UE/main_ue_nr.c
+index 84e02316..08c84ab6 100644
+--- a/openair2/LAYER2/NR_MAC_UE/main_ue_nr.c
++++ b/openair2/LAYER2/NR_MAC_UE/main_ue_nr.c
+@@ -122,6 +122,11 @@ NR_UE_MAC_INST_t *nr_l2_init_ue(int instance_id, int numerology)
+   NR_UE_MAC_INST_t *mac = nr_ue_mac_inst[instance_id];
+   mac->ue_id = instance_id;
+   mac->numerology = numerology;
++  mac->ul_slice_count = 0;
++  memset(mac->ul_slice_lcids, 0, sizeof(mac->ul_slice_lcids));
++  memset(mac->ul_slice_ids, 0, sizeof(mac->ul_slice_ids));
++  memset(mac->ul_slice_weights, 0, sizeof(mac->ul_slice_weights));
++  LOG_W(NR_MAC, "[SLICING] UE MAC version: v2.0.0 (weighted hard isolation, TDD-fair)\n");
+   nr_ue_init_mac(mac);
+   int ret = pthread_mutex_init(&mac->if_mutex, NULL);
+   AssertFatal(ret == 0, "Mutex init failed\n");
+diff --git a/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c b/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
+index 6c2da30c..e5238553 100644
+--- a/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
++++ b/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
+@@ -4409,6 +4409,83 @@ static void nr_ue_process_mac_pdu(NR_UE_MAC_INST_t *mac, nr_downlink_indication_
+           }
+         }
+         break;
++      case DL_SCH_LCID_SLICE_HINT:
++        mac_len = sizeof(NR_MAC_CE_SLICE_HINT);
++        {
++          NR_MAC_CE_SLICE_HINT *hint = (NR_MAC_CE_SLICE_HINT *)(pduP + mac_subheader_len);
++          uint8_t target_lcid = hint->TARGET_LCID;
++          uint8_t slice_id = hint->SLICE_ID;
++          // Only register hints for LCIDs that ACTUALLY exist on this UE.
++          // In v8.0.0 multi-UE FDM mode, the gNB sends hints for all slices it
++          // tracks, but each UE only has ONE data DRB. Without this check the
++          // UE would register foreign LCIDs and the slot-modulo filter would
++          // block legitimate data transmissions on the UE's own DRB.
++          bool lcid_exists = false;
++          for (int i = 0; i < mac->lc_ordered_list.count; i++) {
++            if (mac->lc_ordered_list.array[i]
++                && mac->lc_ordered_list.array[i]->lcid == target_lcid) {
++              lcid_exists = true;
++              break;
++            }
++          }
++          if (!lcid_exists) {
++            LOG_D(NR_MAC, "[UE][SLICING] ignoring hint slice=%d lcid=%d (LCID not configured on this UE)\n",
++                  slice_id, target_lcid);
++            break;
++          }
++          /* v8.5.0: TARGET_SLOT byte carries the slice's policy weight
++           * (max_ratio) so the UE can run the same weighted slot->slice
++           * mapping as the gNB. Registration dedups by slice_id AND lcid,
++           * updating in place if either is re-announced (robust against
++           * PDU session re-establishment changing the LCID<->slice map). */
++          if (target_lcid >= 4 && target_lcid != 0xFF) {
++            uint8_t weight = hint->TARGET_SLOT > 0 ? hint->TARGET_SLOT : 1;
++            // Drop any stale entry that has this slice_id or this lcid
++            bool changed = false;
++            for (int i = 0; i < mac->ul_slice_count; i++) {
++              if (mac->ul_slice_ids[i] == slice_id || mac->ul_slice_lcids[i] == target_lcid) {
++                if (mac->ul_slice_ids[i] == slice_id && mac->ul_slice_lcids[i] == target_lcid
++                    && mac->ul_slice_weights[i] == weight)
++                  goto slice_reg_done; // identical entry already registered
++                // remove stale entry (shift left)
++                for (int j = i; j < mac->ul_slice_count - 1; j++) {
++                  mac->ul_slice_lcids[j] = mac->ul_slice_lcids[j + 1];
++                  mac->ul_slice_ids[j] = mac->ul_slice_ids[j + 1];
++                  mac->ul_slice_weights[j] = mac->ul_slice_weights[j + 1];
++                }
++                mac->ul_slice_count--;
++                changed = true;
++                i--;
++              }
++            }
++            if (mac->ul_slice_count < 8) {
++              // Insert sorted by slice_id to match the gNB's sid ordering
++              int pos = mac->ul_slice_count;
++              for (int i = 0; i < mac->ul_slice_count; i++) {
++                if (mac->ul_slice_ids[i] > slice_id) {
++                  pos = i;
++                  break;
++                }
++              }
++              for (int i = mac->ul_slice_count; i > pos; i--) {
++                mac->ul_slice_lcids[i] = mac->ul_slice_lcids[i - 1];
++                mac->ul_slice_ids[i] = mac->ul_slice_ids[i - 1];
++                mac->ul_slice_weights[i] = mac->ul_slice_weights[i - 1];
++              }
++              mac->ul_slice_lcids[pos] = target_lcid;
++              mac->ul_slice_ids[pos] = slice_id;
++              mac->ul_slice_weights[pos] = weight;
++              mac->ul_slice_count++;
++              LOG_W(NR_MAC, "[UE][SLICING] Registered slice %d -> LCID %d w=%d (total=%d%s)\n",
++                    slice_id, target_lcid, weight, mac->ul_slice_count,
++                    changed ? ", updated" : "");
++            }
++          }
++slice_reg_done:
++          LOG_D(NR_MAC, "[UE] Received UL slice hint: slice=%d target_lcid=%d\n",
++                hint->SLICE_ID, hint->TARGET_LCID);
++        }
++        break;
+       case DL_SCH_LCID_PADDING:
+         done = 1;
+         //  end of MAC PDU, can ignore the rest.
+diff --git a/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c b/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
+index a17ca41d..c247b8e9 100644
+--- a/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
++++ b/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
+@@ -2481,6 +2481,54 @@ static bool nr_ue_get_sdu(NR_UE_MAC_INST_t *mac,
+   nr_lcordered_info_t *lcids_bj_pos[mac->lc_ordered_list.count];
+   int avail_lcids_count = select_logical_channels(mac, lcids_bj_pos);
+ 
++  /* Deterministic weighted UL slice hard isolation (v8.5.0).
++   * nr_ul_slice_index_for_slot() is the SAME function the gNB scheduler
++   * uses over the same (frame, slot, weights) inputs, so both sides agree
++   * on the slot's owning slice without per-slot signalling. Weights come
++   * from the slice-hint MAC CE (policy max_ratio), so UL slot shares track
++   * the policy ratios like the DL scheduler.
++   * TRUE hard isolation: if the owning slice has no data, no other data
++   * LCID is served this slot (control LCIDs < 4 always pass). */
++  int8_t hard_filter_lcid = -1;
++  if (mac->ul_slice_count >= 2) {
++    static int ul_strict = -1;
++    if (ul_strict < 0) {
++      const char *e = getenv("UL_STRICT_ISOLATION");
++      ul_strict = (e && atoi(e) > 0) ? 1 : 0;
++    }
++    int slice_idx = nr_ul_slice_index_for_slot(frame, slot, &mac->frame_structure,
++                                               mac->ul_slice_weights, mac->ul_slice_count);
++    if (slice_idx < 0)
++      slice_idx = slot % mac->ul_slice_count; // defensive fallback, should not happen
++    uint8_t target_lcid = mac->ul_slice_lcids[slice_idx];
++    /* Owner-priority isolation: the slot's owning LCID always wins its slot.
++     * Default (work-conserving): if the owner has NO buffered data, other
++     * data LCIDs may use the slot — this keeps RLC AM status exchange and
++     * TCP alive on all bearers (a strict no-fallback filter deadlocks RLC
++     * AM windows after saturating runs). UL_STRICT_ISOLATION=1 restores
++     * the strict behaviour (owner-or-nothing). */
++    bool owner_has_data = false;
++    for (int i = 0; i < avail_lcids_count; i++) {
++      int lc = lcids_bj_pos[i]->lcid;
++      if (lc == target_lcid && mac_ce_info.lcids_data_status[lcid_buffer_index(lc)]) {
++        owner_has_data = true;
++        break;
++      }
++    }
++    if (owner_has_data || ul_strict) {
++      hard_filter_lcid = target_lcid;
++      // Mark non-owner data LCIDs unavailable so the LCP loop terminates properly
++      for (int i = 0; i < avail_lcids_count; i++) {
++        int lc = lcids_bj_pos[i]->lcid;
++        if (lc >= 4 && lc != hard_filter_lcid)
++          mac_ce_info.lcids_data_status[lcid_buffer_index(lc)] = false;
++      }
++    }
++    LOG_D(NR_MAC, "[UE][SLICING] %d.%d: owner LCID %d (idx=%d/%d) %s\n",
++          frame, slot, target_lcid, slice_idx, mac->ul_slice_count,
++          owner_has_data ? "strict" : (ul_strict ? "strict-empty" : "fallback-open"));
++  }
++
+   // multiplex in the order of highest priority
+   do {
+     /*
+@@ -2501,6 +2549,12 @@ static bool nr_ue_get_sdu(NR_UE_MAC_INST_t *mac,
+       */
+       int lcid = lcids_bj_pos[id]->lcid;
+       int idx = lcid_buffer_index(lcid);
++
++      // UL slice hard isolation: only serve the assigned slice's LCID
++      if (hard_filter_lcid >= 0 && lcid >= 4 && lcid != hard_filter_lcid) {
++        continue;
++      }
++
+       // skip the logical channel if no data in the buffer initially or the data in the buffer was zero because it was written in to
+       // MAC PDU
+       if (!mac_ce_info.lcids_data_status[idx]) {

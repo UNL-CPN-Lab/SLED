@@ -1,0 +1,47 @@
+
+# config3-ota-x300-tdm — UE side. Runs ON UE1 (its own X300 over 10 GbE).
+# Pairs with the X300 gNB brought up by compose.yaml on the GPC.
+#
+# ⚠ REAL RF — the UE transmits (PRACH/PUSCH) once it starts syncing. Only bring
+#   this up AFTER the gNB is up and the RF-safety gate is cleared.
+#
+# Host prereqs on UE1 (once per boot):
+#   sudo ip addr add 192.168.40.1/24 dev enp34s0 && sudo ip link set enp34s0 mtu 9000 up
+#   sudo sysctl -w net.core.rmem_max=24912805 net.core.wmem_max=24912805
+#   sudo cpupower frequency-set -g performance
+#   uhd_find_devices --args type=x300           # confirm the UE's X300 (no TX)
+#
+# Prereqs: this oai-slicing/ folder rsync'd to UE1, .env present (NRUE_IMAGE=v2.1-tdm,
+#   already pulled), and the gNB already up on the GPC.
+#
+# Usage (on UE1, from the rsync'd repo root, ACTIVE_CONFIG=config3-ota-x300-tdm):
+#   docker compose -f configs/config3-ota-x300-tdm/compose-ue.yaml up -d
+#   docker logs -f ue     # expect "UE synchronized" then 3x "PDU Session ... Accept"
+
+services:
+  ue:
+    # hardcoded (self-contained UE-side compose; run standalone on UE1 where the
+    # repo-root .env isn't auto-loaded). Matches .env NRUE_IMAGE.
+    image: its-registry.unl.edu/cpn/doe-xgfabric-repos/oai-5g/oai-nr-ue-slicing:v2.1-tdm
+    container_name: ue
+    privileged: true
+    cap_add: [NET_ADMIN, SYS_NICE, IPC_LOCK]
+    ulimits:
+      memlock: -1
+      rtprio: 99
+    environment:
+    - TZ=UTC
+    # start-ue.sh runs the binary with these opts, then sets per-slice policy routing.
+    # n78: -C 3619020000 = carrier centre 3619.02 MHz, --ssb 234 = SSB start
+    # subcarrier offset from PointA. Both derived from gnb.conf — see ue.conf header.
+    - >
+      USE_ADDITIONAL_OPTIONS=-r 106 --numerology 1 -C 3619020000 --band 78 --ssb 234
+      -E --ue-fo-compensation
+      --usrp-args type=x300,addr=192.168.40.2,master_clock_rate=184.32e6,num_recv_frames=512,num_send_frames=512
+    volumes:
+    - ./start-ue.sh:/opt/oai-nr-ue/bin/start-ue.sh:ro
+    - ./ue.conf:/opt/oai-nr-ue/etc/nr-ue.conf:ro
+    - /usr/share/uhd/images:/usr/local/share/uhd/images:ro   # UE-laptop UHD images path
+    network_mode: host
+    entrypoint: /bin/bash
+    command: /opt/oai-nr-ue/bin/start-ue.sh

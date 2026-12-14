@@ -1,0 +1,32 @@
+FROM ubuntu:24.04
+
+# Build arguments
+ARG UHD_VERSION=v4.8.0.0
+ARG BUILD_JOBS=16
+
+# Install required dependencies
+RUN apt update && apt install -y     autoconf     automake     build-essential     ccache     cmake     cpufrequtils     doxygen     ethtool     g++     git     inetutils-tools     libboost-all-dev     libncurses-dev     libusb-1.0-0     libusb-1.0-0-dev     libusb-dev     python3-dev     python3-mako     python3-numpy     python3-requests     python3-scipy     python3-setuptools     python3-ruamel.yaml     && apt clean
+
+# Clone UHD and build
+RUN git clone https://github.com/EttusResearch/uhd.git /root/uhd
+WORKDIR /root/uhd
+RUN git checkout ${UHD_VERSION}
+
+WORKDIR /root/uhd/host
+RUN mkdir build
+WORKDIR /root/uhd/host/build
+
+RUN cmake ../
+RUN make -j${BUILD_JOBS}
+RUN make install
+RUN ldconfig
+RUN uhd_images_downloader
+
+# Install OAI build dependencies including slicing requirements
+RUN apt update && apt install -y     libforms-dev     libforms-bin     ninja-build     pkg-config     asn1c     libjson-c-dev     libsctp-dev     libsctp1     && apt clean
+
+# Default to /root on login
+WORKDIR /root
+
+# Add libconfig for OAI config parsing
+RUN apt update && apt install -y libconfig-dev libconfig9 && apt clean

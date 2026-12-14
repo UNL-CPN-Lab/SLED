@@ -1,0 +1,16 @@
+stack,activity,prompts,input_mtok,output_mtok,total_mtok,share_pct,source
+OAI,Debugging,386,997.0,3.79,1000.7,70.1,as_printed
+OAI,Implementation,39,137.2,0.27,137.4,9.6,as_printed
+OAI,Testing,77,106.7,0.17,106.9,7.5,as_printed
+OAI,Building,62,78.5,0.20,78.7,5.5,as_printed
+OAI,Infrastructure,74,52.1,0.18,52.3,3.7,as_printed
+OAI,Learning,199,46.9,0.34,47.2,3.3,as_printed
+OAI,Meta,76,5.3,0.03,5.3,0.4,as_printed
+OAI,Total,913,1423.6,4.97,1428.5,100.0,as_printed
+OCUDU,Debugging,5,49.4439,0.0765,,,computed
+OCUDU,Implementation,7,156.6728,0.1614,,,computed
+OCUDU,Testing,15,228.9201,0.1888,,,computed
+OCUDU,Building,15,174.3250,0.1967,,,computed
+OCUDU,Infrastructure,9,20.3419,0.0338,,,computed
+OCUDU,Learning,0,0.0000,0.0000,,,computed
+OCUDU,Meta,2,12.5973,0.0123,,,computed

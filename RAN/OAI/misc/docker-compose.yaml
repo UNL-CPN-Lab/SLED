@@ -1,0 +1,9 @@
+
+# Top-level entry point. Loads the compose file for the active scenario.
+# Change ACTIVE_CONFIG in .env to switch scenarios.
+#
+#   docker compose up -d
+#   ./scripts/test-ratios.sh
+
+include:
+  - path: ./configs/${ACTIVE_CONFIG:-config1-tdm}/compose.yaml

@@ -1,0 +1,99 @@
+
+# config3-ota-x300-tdm — BASE-STATION side (core + gNB) on the GPC/workstation.
+# Real radio: OAI gNB drives the X300 (192.168.40.2) over 10 GbE, network_mode host.
+# The UE is NOT here — it runs on UE1 via compose-ue.yaml (a separate machine).
+#
+# ⚠ REAL RF — the gNB transmits as soon as it starts. RF-safety gate must be
+#   cleared first (antenna connected, band n78 @3.6GHz authorized here — CBRS
+#   3550-3700 — 3.6 GHz antennas fitted, personnel clear).
+#
+# Host prereqs on the GPC (once per boot):
+#   sudo ip addr add 192.168.40.1/24 dev enp1s0 && sudo ip link set enp1s0 mtu 9000 up
+#   sudo sysctl -w net.core.rmem_max=24912805 net.core.wmem_max=24912805
+#   (RT tuning per oai-5g docs/ota/X300_SETUP.md recommended to avoid LLLL/late-TX floods)
+#
+# ⚠ Tear down any rfsim stack first — it also uses subnet 10.55.0.0/16:
+#   (from repo root) ACTIVE_CONFIG=config1-tdm docker compose down
+#
+# Usage (from repo root, with ACTIVE_CONFIG=config3-ota-x300-tdm in .env):
+#   docker compose up -d          # brings up core + gNB  ← RADIO KEYS HERE
+#   docker logs -f gnb
+
+services:
+  open5gs:
+    image: ${CORE_IMAGE}
+    container_name: open5gs-5gc
+    environment:
+    - MONGODB_IP=127.0.0.1
+    - OPEN5GS_IP=10.55.0.10
+    - UPF_ADVERTISE_IP=10.55.0.10
+    - UE_IP_BASE=10.56.0
+    - SUBSCRIBER_DB=subscriber_db.csv
+    - MCC=001
+    - MNC=01
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    volumes:
+    - ./core/subscriber_db.csv:/open5gs/subscriber_db.csv:ro
+    - ./core/open5gs-5gc.yml:/open5gs/open5gs-5gc.yml:ro
+    - ./core/open5gs-5gc.yml.in:/open5gs/open5gs-5gc.yml.in:ro
+    - ./core/add_user_slices.py:/open5gs/core-config/add_user_slices.py:ro
+    - ./core/startup-core.sh:/open5gs/core-config/startup.sh:ro
+    networks:
+      core5g:
+        ipv4_address: 10.55.0.10
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f open5gs-amfd"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    command: /bin/bash /open5gs/core-config/startup.sh /open5gs/open5gs-5gc.yml
+
+  gnb:
+    image: ${GNB_IMAGE}
+    container_name: gnb
+    privileged: true
+    cap_add: [NET_ADMIN, SYS_NICE, IPC_LOCK]
+    # Pin the RT L1/MAC threads to dedicated WHOLE physical cores 2-11 on the
+    # workstation Xeon w5-3433 (HT sibling = cpu N and N+16 => cpus 2-11,18-27).
+    # Host prep in oai-5g/scripts/tune_host_rt.sh; see oai-5g/docs/ota/RAN_HOST_TUNING.md.
+    # Unpinned => LLLL/OpTimeout crash.
+    cpuset: "2-11,18-27"
+    ulimits:
+      memlock: -1
+      rtprio: 99
+    depends_on:
+      open5gs:
+        condition: service_healthy
+    env_file:
+    - ./mode.env                                   # TDM_ROUND_ROBIN=1
+    environment:
+    - TZ=UTC
+    - USE_SA_TDD_MONO=yes
+    volumes:
+    - ./gnb.conf:/opt/oai-gnb/etc/gnb.conf:ro
+    - ./slice_policy.json:/opt/oai-gnb/etc/slice_policy.json:ro
+    # NOTE: no host UHD-images mount — the gNB image bundles the X300 FPGA images
+    # (usrp_x300_fpga_HG.*), so mounting a host path would shadow them.
+    # host networking: jumbo-frame access to the X300 AND the AMF (10.55.0.10).
+    network_mode: host
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f nr-softmodem"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    # real RF (NO --rfsim); -E = threequarter sampling. NO --continuous-tx: the
+    # gpio_controller ATR needs TX/RX to toggle for the T/R switch (proven band46 combo).
+    command: >
+      /root/openairinterface5g/cmake_targets/ran_build/build/nr-softmodem
+      -O /opt/oai-gnb/etc/gnb.conf -E
+
+networks:
+  core5g:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 10.55.0.0/16
+        gateway: 10.55.0.1

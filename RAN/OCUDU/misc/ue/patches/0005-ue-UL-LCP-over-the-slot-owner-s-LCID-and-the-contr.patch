@@ -1,0 +1,41 @@
+From fa1879745d728a06ef91c85b1bbdec52a91ba04b Mon Sep 17 00:00:00 2001
+From: Avhi <abiswas3@huskers.unl.edu>
+Date: Wed, 4 Nov 2026 01:48:42 -0600
+Subject: [PATCH] UE: UL LCP over the slot owner's LCID and the control LCIDs
+ only
+
+Filtered data LCIDs of the same priority stayed in the LCP list and counted in get_count_lcids_same_priority(), so the owner got 1/k of
+the grant per pass, its SDUs were cut into many RLC segments and LCID 4 and 5 under-filled their slots. The owner-slot rule itself is
+our credit-TDM extension, not 3GPP. (sim-vc2 patch 0005)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011j1woK79mqs5AwfuhAg8sU
+---
+ openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c b/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
+index c247b8e9..58fa6ce6 100644
+--- a/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
++++ b/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c
+@@ -2527,6 +2527,17 @@ static bool nr_ue_get_sdu(NR_UE_MAC_INST_t *mac,
+     LOG_D(NR_MAC, "[UE][SLICING] %d.%d: owner LCID %d (idx=%d/%d) %s\n",
+           frame, slot, target_lcid, slice_idx, mac->ul_slice_count,
+           owner_has_data ? "strict" : (ul_strict ? "strict-empty" : "fallback-open"));
++    /* Only the owner and the control LCIDs take part in this LCP (TS 38.321 5.4.3.1.2 selection of logical channels). Left in
++     * the list, the filtered data LCIDs of the same priority counted in get_count_lcids_same_priority(): the owner then got
++     * 1/k of the remaining grant per pass (k = same-priority LCIDs from its position on), its SDUs were cut into many RLC
++     * segments and the first DRBs (LCID 4, 5) under-filled their slots (2026-11-02, OCUDU sim runs). */
++    if (hard_filter_lcid >= 0) {
++      int n = 0;
++      for (int i = 0; i < avail_lcids_count; i++)
++        if (lcids_bj_pos[i]->lcid < 4 || lcids_bj_pos[i]->lcid == hard_filter_lcid)
++          lcids_bj_pos[n++] = lcids_bj_pos[i];
++      avail_lcids_count = n;
++    }
+   }
+ 
+   // multiplex in the order of highest priority
+-- 
+2.34.1
+

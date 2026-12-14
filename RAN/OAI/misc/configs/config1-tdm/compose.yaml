@@ -1,0 +1,95 @@
+
+# config1-tdm: credit-based TDM, 3 slices, single Open5GS UPF.
+# Included from ../../docker-compose.yaml when ACTIVE_CONFIG=config1-tdm.
+
+services:
+  open5gs:
+    image: ${CORE_IMAGE}
+    container_name: open5gs-5gc
+    environment:
+    - MONGODB_IP=127.0.0.1
+    - OPEN5GS_IP=10.55.0.10
+    - UPF_ADVERTISE_IP=10.55.0.10
+    - UE_IP_BASE=10.56.0
+    - SUBSCRIBER_DB=subscriber_db.csv
+    - MCC=001
+    - MNC=01
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    volumes:
+    - ./core/subscriber_db.csv:/open5gs/subscriber_db.csv:ro
+    - ./core/open5gs-5gc.yml:/open5gs/open5gs-5gc.yml:ro
+    - ./core/open5gs-5gc.yml.in:/open5gs/open5gs-5gc.yml.in:ro
+    - ./core/add_user_slices.py:/open5gs/core-config/add_user_slices.py:ro
+    - ./core/startup-core.sh:/open5gs/core-config/startup.sh:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.10
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pgrep -f open5gs-amfd
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    command: /bin/bash /open5gs/core-config/startup.sh /open5gs/open5gs-5gc.yml
+
+  gnb:
+    image: ${GNB_IMAGE}
+    container_name: gnb
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    - SYS_NICE
+    depends_on:
+      open5gs:
+        condition: service_healthy
+    env_file:
+    - ./mode.env
+    volumes:
+    - ./gnb.conf:/opt/oai-gnb/etc/gnb.conf:ro
+    - ./slice_policy.json:/opt/oai-gnb/etc/slice_policy.json:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.20
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pgrep -f nr-softmodem
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    command: /root/openairinterface5g/cmake_targets/ran_build/build/nr-softmodem -O
+      /opt/oai-gnb/etc/gnb.conf --rfsim --continuous-tx
+
+  nrue:
+    image: ${NRUE_IMAGE}
+    container_name: nrue
+    entrypoint: /bin/bash
+    command: /opt/oai-nr-ue/bin/start-ue.sh
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    - SYS_NICE
+    depends_on:
+      gnb:
+        condition: service_healthy
+    environment:
+    - TZ=UTC
+    - USE_ADDITIONAL_OPTIONS=-r 106 --numerology 1 -C 3319680000 --rfsim
+    volumes:
+    - ./start-ue.sh:/opt/oai-nr-ue/bin/start-ue.sh:ro
+    - ./ue.conf:/opt/oai-nr-ue/etc/nr-ue.conf:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.30
+
+networks:
+  rfsim5g:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 10.55.0.0/16
+        gateway: 10.55.0.1

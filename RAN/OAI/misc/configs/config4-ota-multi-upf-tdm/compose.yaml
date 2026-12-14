@@ -1,0 +1,159 @@
+
+# config4-ota-multi-upf-tdm — BASE-STATION side (CP + 3 UPFs + gNB) on the GPC/workstation.
+# Merge of Alan's config2 multi-UPF core (rfsim) with config3's OTA X300 radio:
+#   - Control plane (AMF/SMF/NRF/...) in open5gs-5gc @10.55.0.10 (bridge core5g).
+#   - THREE UPFs, one per slice: upf-s1 @10.55.0.11 (SD1/srsapn1/10.45.0.0-16),
+#     upf-s8 @10.55.0.12 (SD8/srsapn8/10.46.0.0-16), upf-s3 @10.55.0.13
+#     (SD3/srsapn3/10.47.0.0-16). SMF routes each PDU session to its UPF by DNN.
+#   - gNB: network_mode host, drives the X300 @192.168.40.2 on n78 (from config3).
+#     Host-net gNB reaches CP + all 3 UPFs over the core5g bridge (host = 10.55.0.1).
+#   - iperf3 servers run in the CP container (startup-core.sh, ports 5200-5210);
+#     each slice reaches them THROUGH its own UPF (per-slice MASQUERADE), so a
+#     per-tunnel iperf exercises that slice's UPF independently.
+#
+# The UE is NOT here — it runs on UE1 via compose-ue.yaml (a separate machine).
+#
+# ⚠ REAL RF — the gNB transmits on n78 @ 3.6 GHz (CBRS) the instant it starts.
+#   Host prereqs on the GPC (once per boot): X300 net on enp1s0 + socket buffers
+#   (see config3 launch-bs.sh). Tear down any other stack on 10.55.0.0/16 first.
+
+services:
+  open5gs-5gc:
+    image: ${CORE_IMAGE}
+    container_name: open5gs-5gc
+    environment:
+    - MONGODB_IP=127.0.0.1
+    - OPEN5GS_IP=10.55.0.10
+    - UPF_ADVERTISE_IP=10.55.0.10
+    - UE_IP_BASE=10.56.0
+    - SUBSCRIBER_DB=subscriber_db.csv
+    - MCC=001
+    - MNC=01
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    volumes:
+    - ./core/subscriber_db.csv:/open5gs/subscriber_db.csv:ro
+    - ./core/open5gs-5gc.yml:/open5gs/open5gs-5gc.yml:ro
+    - ./core/open5gs-5gc.yml.in:/open5gs/open5gs-5gc.yml.in:ro
+    - ./core/add_user_slices.py:/open5gs/core-config/add_user_slices.py:ro
+    - ./core/startup-core.sh:/open5gs/core-config/startup.sh:ro
+    networks:
+      core5g:
+        ipv4_address: 10.55.0.10
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f open5gs-amfd"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    command: /bin/bash /open5gs/core-config/startup.sh /open5gs/open5gs-5gc.yml
+
+  upf-s1:
+    image: ${CORE_IMAGE}
+    container_name: upf-s1
+    privileged: true
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls: { net.ipv4.ip_forward: 1 }
+    depends_on:
+      open5gs-5gc: { condition: service_healthy }
+    volumes:
+    - ./core/upf-s1.yaml:/etc/open5gs/upf.yaml:ro
+    - ./core/startup-upf.sh:/usr/local/bin/startup-upf.sh:ro
+    networks:
+      core5g: { ipv4_address: 10.55.0.11 }
+    entrypoint: []
+    healthcheck:
+      test: [CMD-SHELL, pgrep -f open5gs-upfd]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command: bash /usr/local/bin/startup-upf.sh /etc/open5gs/upf.yaml ogstun1 10.45.0.1/16
+
+  upf-s8:
+    image: ${CORE_IMAGE}
+    container_name: upf-s8
+    privileged: true
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls: { net.ipv4.ip_forward: 1 }
+    depends_on:
+      open5gs-5gc: { condition: service_healthy }
+    volumes:
+    - ./core/upf-s8.yaml:/etc/open5gs/upf.yaml:ro
+    - ./core/startup-upf.sh:/usr/local/bin/startup-upf.sh:ro
+    networks:
+      core5g: { ipv4_address: 10.55.0.12 }
+    entrypoint: []
+    healthcheck:
+      test: [CMD-SHELL, pgrep -f open5gs-upfd]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command: bash /usr/local/bin/startup-upf.sh /etc/open5gs/upf.yaml ogstun2 10.46.0.1/16
+
+  upf-s3:
+    image: ${CORE_IMAGE}
+    container_name: upf-s3
+    privileged: true
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    sysctls: { net.ipv4.ip_forward: 1 }
+    depends_on:
+      open5gs-5gc: { condition: service_healthy }
+    volumes:
+    - ./core/upf-s3.yaml:/etc/open5gs/upf.yaml:ro
+    - ./core/startup-upf.sh:/usr/local/bin/startup-upf.sh:ro
+    networks:
+      core5g: { ipv4_address: 10.55.0.13 }
+    entrypoint: []
+    healthcheck:
+      test: [CMD-SHELL, pgrep -f open5gs-upfd]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command: bash /usr/local/bin/startup-upf.sh /etc/open5gs/upf.yaml ogstun3 10.47.0.1/16
+
+  gnb:
+    image: ${GNB_IMAGE}
+    container_name: gnb
+    privileged: true
+    cap_add: [NET_ADMIN, SYS_NICE, IPC_LOCK]
+    # Pin RT L1/MAC threads to whole physical cores 2-11 (HT siblings 18-27).
+    cpuset: "2-11"
+    ulimits:
+      memlock: -1
+      rtprio: 99
+    depends_on:
+      upf-s1: { condition: service_healthy }
+      upf-s8: { condition: service_healthy }
+      upf-s3: { condition: service_healthy }
+    env_file:
+    - ./mode.env
+    environment:
+    - TZ=UTC
+    - USE_SA_TDD_MONO=yes
+    volumes:
+    - ./gnb.conf:/opt/oai-gnb/etc/gnb.conf:ro
+    - ./slice_policy.json:/opt/oai-gnb/etc/slice_policy.json:ro
+    # host networking: jumbo-frame access to the X300 AND the core5g bridge
+    # (CP @10.55.0.10 + UPFs @10.55.0.11/12/13; host = 10.55.0.1).
+    network_mode: host
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f nr-softmodem"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    # real RF (NO --rfsim), -E threequarter sampling, NO --continuous-tx.
+    command: >
+      /root/openairinterface5g/cmake_targets/ran_build/build/nr-softmodem
+      -O /opt/oai-gnb/etc/gnb.conf -E
+
+networks:
+  core5g:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 10.55.0.0/16
+        gateway: 10.55.0.1

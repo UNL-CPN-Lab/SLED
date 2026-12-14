@@ -1,0 +1,20 @@
+# A top-level OAI checkout is excluded (it lives on main-dev / slicing-dci-fix-and-docs).
+# NOTE: anchored with a leading slash so it does NOT also swallow ran/as-built/openairinterface5g/,
+# which on this branch IS the as-built RAN source and must be tracked.
+/openairinterface5g/
+
+# Local build artefacts
+BUILD_INFO
+*.log
+
+# server-side per-run logs (regenerable)
+_srvlog/
+
+
+# --- credential-bearing files found during consolidation (2026-07-29) ---
+indoor-testbed/config/secrets.env
+donottouch/src/benchmark/2026-01-12-adb-devices.txt
+
+# quick-build.sh `init` extracts the image's ninja build cache here for incremental builds;
+# it is a multi-GB artefact, never tracked
+ran/as-built/openairinterface5g/cmake_targets/ran_build/

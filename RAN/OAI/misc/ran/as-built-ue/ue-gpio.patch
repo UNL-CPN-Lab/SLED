@@ -1,0 +1,18 @@
+--- ran/as-built/openairinterface5g/executables/nr-ue-ru.c	2026-07-05 19:48:30.000000000 -0500
++++ ran/as-built-ue/nr-ue-ru.c	2026-07-29 19:53:39.768172458 -0500
+@@ -19,6 +19,7 @@
+  *      contact@openairinterface.org
+  */
+ 
++#include <stdlib.h>
+ #include "nr-ue-ru.h"
+ #include "nr-uesoftmodem.h"
+ #include "PHY/NR_UE_TRANSPORT/nr_transport_proto_ue.h"
+@@ -352,6 +353,7 @@
+     openair0_device_t *dev0 = &openair0_dev[ru_id];
+ 
+     dev0->host_type = RAU_HOST;
++    if (getenv("OAI_TRSW_GPIO")) cfg0->gpio_controller = RU_GPIO_CONTROL_GENERIC;
+     int tmp = openair0_device_load(dev0, cfg0);
+     AssertFatal(tmp == 0, "Could not load the device %d\n", ru_id);
+     int tmp2 = dev0->trx_start_func(dev0);

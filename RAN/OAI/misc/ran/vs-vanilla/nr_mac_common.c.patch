@@ -1,0 +1,68 @@
+--- /home/workstation/Documents/RAN_Research/vanilla-oai-baseline/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.c	2026-07-30 11:46:48.820146744 -0500
++++ ran/as-built/openairinterface5g/openair2/LAYER2/NR_MAC_COMMON/nr_mac_common.c	2026-07-05 19:48:44.000000000 -0500
+@@ -4968,3 +4968,65 @@
+   AssertFatal(mu >= 0 && mu < sizeofArray(j_table), "Invalid numerology %d\n", mu);
+   return j_table[mu];
+ }
++
++/* === UL slicing: shared deterministic weighted slot->slice mapping ===
++ * Called by BOTH the gNB UL scheduler and the UE LCP filter with identical
++ * inputs, so the per-slot slice assignment agrees on both sides without any
++ * per-slot signalling.
++ *
++ * (frame, slot) must be the PUSCH frame/slot. The mapping indexes UL-capable
++ * slots by their rank inside the frame (fair for any TDD pattern, unlike a
++ * raw slot%N which skews when UL slots sit at fixed indices). Weights are
++ * reduced by their GCD so bursts stay short (60/30/10 -> 6/3/1).
++ *
++ * Returns index in [0,num) of the slice owning this slot, or -1 if the slot
++ * is not UL-capable or inputs are invalid. */
++static int ul_slice_gcd(int a, int b)
++{
++  while (b) {
++    int t = a % b;
++    a = b;
++    b = t;
++  }
++  return a > 0 ? a : 1;
++}
++
++int nr_ul_slice_index_for_slot(int frame, int slot, const frame_structure_t *fs, const uint8_t *weights, int num)
++{
++  if (num < 1 || !fs || fs->numb_slots_frame <= 0)
++    return -1;
++
++  int rank = -1, k = 0;
++  for (int s = 0; s < fs->numb_slots_frame; s++) {
++    if (fs->frame_type == TDD && !is_ul_slot(s, fs))
++      continue;
++    if (s == slot)
++      rank = k;
++    k++;
++  }
++  if (rank < 0 || k == 0)
++    return -1;
++
++  int w[8];
++  int g = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    w[i] = weights[i] > 0 ? weights[i] : 1;
++    g = ul_slice_gcd(g > 0 ? g : w[i], w[i]);
++  }
++  int sumw = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    w[i] /= g;
++    sumw += w[i];
++  }
++  if (sumw <= 0)
++    return -1;
++
++  uint32_t pos = ((uint32_t)frame * (uint32_t)k + (uint32_t)rank) % (uint32_t)sumw;
++  int cum = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    cum += w[i];
++    if ((int)pos < cum)
++      return i;
++  }
++  return num - 1;
++}

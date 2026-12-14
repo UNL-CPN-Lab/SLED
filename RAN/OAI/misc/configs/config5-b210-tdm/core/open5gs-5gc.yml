@@ -1,0 +1,362 @@
+#
+# Open5GS 5G Core Configuration
+# PLMN: 001-01, TAC: 7
+# Multi-slice support: SST=1, SST=1/SD=1-4
+#
+
+db_uri: mongodb://127.0.0.1/open5gs
+
+logger:
+
+test:
+  serving:
+    - plmn_id:
+        mcc: 001
+        mnc: 01
+
+global:
+  parameter:
+    no_ipv6: true
+    no_sepp: true
+
+mme:
+  freeDiameter:
+    identity: mme.localdomain
+    realm: localdomain
+    listen_on: 127.0.0.2
+    no_fwd: true
+    load_extension:
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dbg_msg_dumps.fdx"
+        conf: 0x8888
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_rfc5777.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_mip6i.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nasreq.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nas_mipv6.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca_3gpp.fdx"
+    connect:
+      - identity: hss.localdomain
+        address: 127.0.0.8
+  s1ap:
+    server:
+      - address: 10.55.0.10
+  gtpc:
+    server:
+      - address: 10.55.0.10
+    client:
+      sgwc:
+        - address: 127.0.0.3
+      smf:
+        - address: 127.0.0.4
+  gummei:
+    - plmn_id:
+        mcc: 001
+        mnc: 01
+      mme_gid: 2
+      mme_code: 1
+  tai:
+    - plmn_id:
+        mcc: 001
+        mnc: 01
+      tac: 7
+  security:
+    integrity_order: [EIA2, EIA1, EIA0]
+    ciphering_order: [EEA0, EEA1, EEA2]
+  network_name:
+    full:
+    short:
+  time:
+    t3412:
+      value: 540
+
+sgwc:
+  gtpc:
+    server:
+      - address: 127.0.0.3
+  pfcp:
+    server:
+      - address: 127.0.0.3
+    client:
+      sgwu:
+        - address: 127.0.0.6
+
+smf:
+  info:
+    - s_nssai:
+        # The phone registers with S_NSSAI[SST:1 SD:0xffffff] (no SD) and DNN
+        # 'srsapn1'. Without an SD-less entry the SMF is never selected:
+        #   'No SMF Instance' / 'DNN Not Supported OR Not Subscribed in the Slice'.
+        # Reuses the srsapn1 UPF (10.55.0.11) and subnet 10.45.0.1/16 below.
+        - sst: 1
+          dnn:
+            - srsapn
+        - sst: 1
+          sd: 0x000001
+          dnn:
+            - srsapn1
+        - sst: 1
+          sd: 0x000008
+          dnn:
+            - srsapn8
+        - sst: 1
+          sd: 0x000003
+          dnn:
+            - srsapn3
+      tai:
+        - plmn_id:
+            mcc: 001
+            mnc: 01
+          tac: 7
+  sbi:
+    server:
+      - address: 127.0.0.4
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+  pfcp:
+    server:
+      - address: 10.55.0.10
+      - address: 127.0.0.4
+    client:
+      # First match wins; each entry has an explicit DNN filter so ordering is safe.
+      upf:
+        - address: 10.55.0.11
+          dnn: [srsapn, srsapn1]
+        - address: 10.55.0.12
+          dnn: [srsapn8]
+        - address: 10.55.0.13
+          dnn: [srsapn3]
+  gtpc:
+    server:
+      - address: 127.0.0.4
+  gtpu:
+    server:
+      - address: 127.0.0.4
+  metrics:
+    server:
+      - address: 127.0.0.4
+        port: 9090
+  session:
+    - subnet: 10.45.0.1/16
+      dnn: srsapn1
+    - subnet: 10.44.0.1/16
+      dnn: srsapn
+    - subnet: 10.46.0.1/16
+      dnn: srsapn8
+    - subnet: 10.47.0.1/16
+      dnn: srsapn3
+  dns:
+    - 8.8.8.8
+    - 8.8.4.4
+  mtu: 1400
+  freeDiameter:
+    identity: smf.localdomain
+    realm: localdomain
+    listen_on: 127.0.0.4
+    no_fwd: true
+    load_extension:
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dbg_msg_dumps.fdx"
+        conf: 0x8888
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_rfc5777.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_mip6i.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nasreq.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nas_mipv6.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca_3gpp.fdx"
+    connect:
+      - identity: pcrf.localdomain
+        address: 127.0.0.9
+
+amf:
+  sbi:
+    server:
+      - address: 127.0.0.5
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+  ngap:
+    server:
+      - address: 10.55.0.10
+  guami:
+    - plmn_id:
+        mcc: 001
+        mnc: 01
+      amf_id:
+        region: 2
+        set: 1
+  tai:
+    - plmn_id:
+        mcc: 001
+        mnc: 01
+      tac: 7
+  plmn_support:
+    - plmn_id:
+        mcc: 001
+        mnc: 01
+      s_nssai:
+        - sst: 1
+        - sst: 1
+          sd: 0x000001
+        - sst: 1
+          sd: 0x000008
+        - sst: 1
+          sd: 0x000003
+  security:
+    integrity_order: [NIA2, NIA1, NIA0]
+    ciphering_order: [NEA0, NEA1, NEA2]
+  network_name:
+    full:
+    short:
+  amf_name: open5gs-amf0
+  time:
+    t3512:
+      value: 540
+
+sgwu:
+  pfcp:
+    server:
+      - address: 127.0.0.6
+  gtpu:
+    server:
+      - address: 127.0.0.6
+
+upf:
+  pfcp:
+    server:
+      - address: 127.0.0.7
+  gtpu:
+    server:
+      - address: 10.55.0.10
+        advertise: 10.55.0.10
+  session:
+    - subnet: 10.56.0.1/24
+      dnn: srsapn
+
+hss:
+  freeDiameter:
+    identity: hss.localdomain
+    realm: localdomain
+    listen_on: 127.0.0.8
+    no_fwd: true
+    load_extension:
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dbg_msg_dumps.fdx"
+        conf: 0x8888
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_rfc5777.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_mip6i.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nasreq.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nas_mipv6.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca_3gpp.fdx"
+    connect:
+      - identity: mme.localdomain
+        address: 127.0.0.2
+
+pcrf:
+  freeDiameter:
+    identity: pcrf.localdomain
+    realm: localdomain
+    listen_on: 127.0.0.9
+    no_fwd: true
+    load_extension:
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dbg_msg_dumps.fdx"
+        conf: 0x8888
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_rfc5777.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_mip6i.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nasreq.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_nas_mipv6.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca.fdx"
+      - module: "/open5gs/install/lib/x86_64-linux-gnu/freeDiameter/dict_dcca_3gpp.fdx"
+    connect:
+      - identity: smf.localdomain
+        address: 127.0.0.4
+
+nrf:
+  sbi:
+    server:
+      - address: 127.0.0.10
+        port: 7777
+
+scp:
+  sbi:
+    server:
+      - address: 127.0.0.22
+        port: 7777
+    client:
+      nrf:
+        - uri: http://127.0.0.10:7777
+
+ausf:
+  sbi:
+    server:
+      - address: 127.0.0.11
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+
+udm:
+  sbi:
+    server:
+      - address: 127.0.0.12
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+
+pcf:
+  sbi:
+    server:
+      - address: 127.0.0.13
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+  metrics:
+    server:
+      - address: 127.0.0.13
+        port: 9090
+
+nssf:
+  sbi:
+    server:
+      - address: 127.0.0.14
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+      nsi:
+        - uri: http://127.0.0.10:7777
+          s_nssai:
+            sst: 1
+        - uri: http://127.0.0.10:7777
+          s_nssai:
+            sst: 1
+            sd: 0x000001
+        - uri: http://127.0.0.10:7777
+          s_nssai:
+            sst: 1
+            sd: 0x000008
+        - uri: http://127.0.0.10:7777
+          s_nssai:
+            sst: 1
+            sd: 0x000003
+
+bsf:
+  sbi:
+    server:
+      - address: 127.0.0.15
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777
+
+udr:
+  sbi:
+    server:
+      - address: 127.0.0.20
+        port: 7777
+    client:
+      scp:
+        - uri: http://127.0.0.22:7777

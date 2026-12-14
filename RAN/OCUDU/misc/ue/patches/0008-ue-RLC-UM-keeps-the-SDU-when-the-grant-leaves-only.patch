@@ -1,0 +1,42 @@
+From 466d87bdc1cb2523c5774f1113522886f4fb0c72 Mon Sep 17 00:00:00 2001
+From: Avhi <abiswas3@huskers.unl.edu>
+Date: Wed, 4 Nov 2026 01:48:43 -0600
+Subject: [PATCH] UE: RLC UM keeps the SDU when the grant leaves only 2 bytes
+
+With exactly 2 bytes free a full SDU passed the 1-byte-header check, resegment() returned NULL (a segment header with 12-bit SN needs 2
+bytes) and the SDU was dropped after it left tx_list: PDCP SN gap, 220 ms t-Reordering stall at the gNB, about 1.4 lost SDUs per 1000 UL
+grants on every bearer. Rel-18 38.322 4.2.1.2.2 asks to segment so that the PDU fits; now the SDU waits for the next grant. The same code
+is in vanilla OAI. sim-vc2 N = 3: UL 68 -> 77.4 Mb/s, 0 t-Reordering timeouts. (sim-vc2 patch 0008)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011j1woK79mqs5AwfuhAg8sU
+---
+ openair2/LAYER2/nr_rlc/nr_rlc_entity_um.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/openair2/LAYER2/nr_rlc/nr_rlc_entity_um.c b/openair2/LAYER2/nr_rlc/nr_rlc_entity_um.c
+index c804aa0d..9670122e 100644
+--- a/openair2/LAYER2/nr_rlc/nr_rlc_entity_um.c
++++ b/openair2/LAYER2/nr_rlc/nr_rlc_entity_um.c
+@@ -470,6 +470,18 @@ static int generate_tx_pdu(nr_rlc_entity_um_t *entity, char *buffer, int size)
+   if (pdu_header_size + 1 > size)
+     return 0;
+ 
++  /* the SDU must be segmented: a segment header is longer (SN, TS 38.322 6.2.2.3), so check that it fits before the SDU
++   * leaves tx_list. Before, with exactly 2 bytes free a full SDU (1-byte header) passed the test above, resegment() returned
++   * NULL and the SDU was dropped (PDCP SN gap at the receiver, about 1.4 per 1000 UL grants, sim-vc2 2026-11-03) */
++  if (pdu_header_size + sdu->size > size) {
++    int old_is_last = sdu->is_last;
++    sdu->is_last = 0;
++    int segment_header_size = compute_pdu_header_size(entity, sdu);
++    sdu->is_last = old_is_last;
++    if (segment_header_size + 1 > size)
++      return 0;
++  }
++
+   entity->tx_list = entity->tx_list->next;
+   if (entity->tx_list == NULL)
+     entity->tx_end = NULL;
+-- 
+2.34.1
+

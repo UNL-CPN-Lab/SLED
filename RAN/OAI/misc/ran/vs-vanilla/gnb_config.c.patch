@@ -1,0 +1,58 @@
+--- /home/workstation/Documents/RAN_Research/vanilla-oai-baseline/openair2/GNB_APP/gnb_config.c	2026-07-30 11:46:48.815146714 -0500
++++ ran/as-built/openairinterface5g/openair2/GNB_APP/gnb_config.c	2026-07-05 19:48:31.000000000 -0500
+@@ -1656,6 +1656,55 @@
+         for (int b = 0; b < n; b++)
+           config.bw_list[b] = MacRLC_ParamList.paramarray[j][MACRLC_BEAMWEIGHTS_IDX].iptr[b];
+       }
++      // Slice configuration initialization
++      char **slice_conf = MacRLC_ParamList.paramarray[j][MACRLC_SLICE_CONF_IDX].strptr;
++      if (slice_conf && *slice_conf && strlen(*slice_conf) > 0) {
++        RC.nrmac[j]->SliceConfigFile = strdup(*slice_conf);
++        LOG_I(GNB_APP, "SliceConfigFile: %s\n", RC.nrmac[j]->SliceConfigFile);
++      }
++      
++      // Get S-NSSAI count from config for slice initialization
++      char slice_snssaistr[MAX_OPTNAME_SIZE * 2 + 8];
++      snprintf(slice_snssaistr, sizeof(slice_snssaistr), "%s.[%i].%s.[%i]", GNB_CONFIG_STRING_GNB_LIST, 0, GNB_CONFIG_STRING_PLMN_LIST, 0);
++      GET_PARAMS_LIST(SliceSNSSAIParamList,
++                      SliceSNSSAIParams,
++                      GNBSNSSAIPARAMS_DESC,
++                      GNB_CONFIG_STRING_SNSSAI_LIST,
++                      slice_snssaistr,
++                      SNSSAIPARAMS_CHECK);
++      
++      int num_configured_slices = SliceSNSSAIParamList.numelt;
++      RC.nrmac[j]->dl_num_slice = num_configured_slices + 1;  // +1 for default slice 0
++      
++      // Initialize slice list
++      NR_Slices_t *SL_info = &RC.nrmac[j]->SL_info;
++      pthread_mutex_init(&SL_info->mutex, NULL);
++      
++      // Slice 0: default slice (for UEs without slice assignment)
++      SL_info->list[0] = (NR_slice_info_t *)calloc(1, sizeof(NR_slice_info_t));
++      SL_info->list[0]->sid = 0;
++      SL_info->list[0]->spolicy.dedicated_ratio = 0;
++      SL_info->list[0]->spolicy.min_ratio = 0;
++      SL_info->list[0]->spolicy.max_ratio = 100;
++      LOG_I(GNB_APP, "Initialized default slice 0 (max_ratio=100)\n");
++      
++      // Initialize configured slices from S-NSSAI
++      for (int s = 0; s < num_configured_slices; s++) {
++        SL_info->list[s + 1] = (NR_slice_info_t *)calloc(1, sizeof(NR_slice_info_t));
++        SL_info->list[s + 1]->sid = s + 1;
++        SL_info->list[s + 1]->nssai.sst = *SliceSNSSAIParamList.paramarray[s][GNB_SLICE_SERVICE_TYPE_IDX].uptr;
++        SL_info->list[s + 1]->nssai.sd = *SliceSNSSAIParamList.paramarray[s][GNB_SLICE_DIFFERENTIATOR_IDX].uptr;
++        // Default policy values - will be overridden by SliceConf JSON
++        SL_info->list[s + 1]->spolicy.dedicated_ratio = 0;
++        SL_info->list[s + 1]->spolicy.min_ratio = 0;
++        SL_info->list[s + 1]->spolicy.max_ratio = 100;
++        LOG_I(GNB_APP, "Initialized slice %d: SST=%d SD=%d\n", 
++              s + 1, SL_info->list[s + 1]->nssai.sst, SL_info->list[s + 1]->nssai.sd);
++      }
++      SL_info->list[num_configured_slices + 1] = NULL;  // NULL-terminate the list
++      LOG_I(GNB_APP, "Slice initialization complete: %d slices configured\n", RC.nrmac[j]->dl_num_slice);
++      nr_update_slice_policy(j);
++
+       // triggers also PHY initialization in case we have L1 via FAPI
+       nr_mac_config_scc(RC.nrmac[j], scc, &config);
+     } //  for (j=0;j<RC.nb_nr_macrlc_inst;j++)

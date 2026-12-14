@@ -1,0 +1,60 @@
+Copyright (c) 2026 Alan Subedi, Avhishek Biswas, Apala Pramanik, Amlan Balabantaray,
+Mikhail Titov, Santosh Pitla, Ozgur Kilic, Mehmet C. Vuran
+University of Nebraska–Lincoln (Cyber Physical Networking Lab; Department of
+Biological Systems Engineering)
+Brookhaven National Laboratory
+
+All rights reserved.
+
+
+SCOPE
+
+This repository combines two kinds of material:
+
+1. OpenAirInterface 5G source code, Copyright (c) the OpenAirInterface
+   Software Alliance and contributors, distributed under the OAI Public
+   License V1.1. That license is reproduced in full in LICENSE.OAI, and
+   third-party notices are in NOTICE.md. The OAI-derived portions of this
+   repository remain under the OAI Public License V1.1; nothing in this
+   file restricts any right granted by that license.
+
+2. The SLED additions: the sensor-level slicing changes made to the
+   OpenAirInterface source, and everything under misc/ (testbed
+   configurations, core configuration, Dockerfiles, scripts and
+   documentation). The terms below apply to the SLED additions.
+
+
+NOTICE — LICENSE TERMS PENDING
+
+This repository accompanies the IEEE AIoT 2026 paper:
+
+    "SLED: Sensor SLicing from Edge to Datacenter"
+
+The terms under which the SLED additions may be used, reproduced,
+modified, or redistributed are currently under review.
+
+No license — express or implied — to the SLED additions is granted by
+the publication of this source code. In particular, no patent rights
+are granted. The authors expressly reserve all rights they have under
+copyright, patent, trademark, and any other applicable law, to the
+extent those rights are not already granted under the OAI Public
+License V1.1 for the OAI-derived portions.
+
+You may read the SLED additions only for the purpose of review,
+comprehension, and academic discussion of the IEEE AIoT 2026 paper.
+Any other use — including but not limited to executing, deploying,
+modifying, redistributing, integrating into other software, or any
+commercial use — requires prior written permission from the authors.
+
+A final license will replace this file in a future commit once the
+review is complete. To request permission for research reproduction,
+collaborative work, or any commercial discussion, contact:
+
+    Alan Subedi       — asubedi8@huskers.unl.edu
+    Avhishek Biswas   — abiswas3@huskers.unl.edu
+	Mehmet Can Vuran  - mcv@unl.edu
+
+THIS REPOSITORY IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+NONINFRINGEMENT.

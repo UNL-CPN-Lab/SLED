@@ -1,0 +1,32 @@
+# Base image of the OCUDU Arm builders for a DGX Spark (GB10): CUDA devel toolkit, the OCUDU build packages and UHD 4.8.0.0 from source.
+# It is the "builder" stage of the 2026-10-04 recipe dgx2:~/armbuild/Dockerfile.ocudu.arm64, unchanged. The local images of 10-04 were built
+# from it:
+#   ocudu-cuda-builder:12.8-uhd48-arm64 (cb6a6a7197f6)  CUDA_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04, base of Dockerfile.builder-zmq
+#   ocudu-cuda-arm64:test (98b8c80e3b14)                  CUDA_IMAGE=nvidia/cuda:13.0.1-devel-ubuntu24.04, base of Dockerfile.builder13-zmq
+#                                                         (that image is the recipe's final stage, so it also holds a 10-04 /opt/ocudu,
+#                                                         which Dockerfile.builder13-zmq removes)
+# Build context: ocudu/ of this repository (for docker/scripts/build_uhd.sh). See README.md in this folder.
+#   docker build -f Dockerfile.base.arm64 --build-arg CUDA_IMAGE=nvidia/cuda:13.0.1-devel-ubuntu24.04 -t ocudu-cuda13-base-arm64:uhd48 ../../../../ocudu
+
+ARG CUDA_IMAGE=nvidia/cuda:13.0.1-devel-ubuntu24.04
+FROM ${CUDA_IMAGE}
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake ninja-build g++ gcc make pkg-config git ca-certificates \
+        libfftw3-dev libmbedtls-dev libsctp-dev libyaml-cpp-dev libgtest-dev libcap2-bin \
+        file \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl libboost-all-dev libusb-1.0-0-dev python3 python3-mako \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY docker/scripts/build_uhd.sh /tmp/
+RUN /tmp/build_uhd.sh 4.8.0.0 -march=armv8.2-a 20
+
+ENV UHD_DIR=/opt/uhd/4.8.0.0
+ENV PATH=/opt/uhd/4.8.0.0/bin:/usr/local/cuda/bin:${PATH}
+ENV LD_LIBRARY_PATH=/opt/uhd/4.8.0.0/lib:/usr/local/cuda/lib64
+ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs

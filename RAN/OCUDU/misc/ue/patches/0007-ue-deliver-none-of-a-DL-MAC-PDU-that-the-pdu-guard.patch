@@ -1,0 +1,81 @@
+From c751948c2c24c75c4bde685af406227caf7b861e Mon Sep 17 00:00:00 2001
+From: Avhi <abiswas3@huskers.unl.edu>
+Date: Wed, 4 Nov 2026 01:48:43 -0600
+Subject: [PATCH] UE: deliver none of a DL MAC PDU that the pdu guard finds
+ corrupt
+
+num_data_ind = 0 wherever the guard stops parsing, so SDUs parsed before the corrupt subheader are not delivered from a broken PDU.
+(sim-vc2 patch 0007)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011j1woK79mqs5AwfuhAg8sU
+---
+ openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c | 12 +++++++++++-
+ openair2/RRC/NR_UE/rrc_UE.c                  |  7 +++++++
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c b/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
+index ab829711..1b074e48 100644
+--- a/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
++++ b/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c
+@@ -4304,6 +4304,7 @@ static void nr_ue_process_mac_pdu(NR_UE_MAC_INST_t *mac, nr_downlink_indication_
+           nr_ue_mac_pdu_guard(frameP, slot, rx_lcid, mac_len, pdu_len, pdsch_pdu->pdu, pdsch_pdu->pdu_length, (int)(pduP - pdsch_pdu->pdu));
+           mac_len = 0;
+           mac_subheader_len = 0;
++          num_data_ind = 0; // [pdu-guard] the whole PDU is corrupt: deliver none of it (see the default case)
+           done = 1;
+           break;
+         }
+@@ -4317,6 +4318,7 @@ static void nr_ue_process_mac_pdu(NR_UE_MAC_INST_t *mac, nr_downlink_indication_
+         }
+         if (i == (mac_subheader_len+mac_len)) {
+           LOG_E(NR_MAC, "Invalid CCCH message!, pdu_len: %d\n", pdu_len);
++          num_data_ind = 0; // [pdu-guard] as above
+           done = 1;
+           break;
+         }
+@@ -4523,6 +4525,7 @@ slice_reg_done:
+           LOG_E(MAC, "get_mac_len(): invalid pdu_len %d (mac_len %d mac_subheader_len %d)\n", pdu_len, mac_len, mac_subheader_len);
+           // [pdu-guard] the drop of the rest of the PDU (done = 1) is upstream w39's; the guard adds the frame/slot/offset line and the hex dump
+           nr_ue_mac_pdu_guard(frameP, slot, rx_lcid, mac_len, pdu_len, pdsch_pdu->pdu, pdsch_pdu->pdu_length, (int)(pduP - pdsch_pdu->pdu));
++          num_data_ind = 0; // [pdu-guard] as in the default case
+           done = 1;
+           break;
+         }
+@@ -4537,7 +4540,14 @@ slice_reg_done:
+         DevAssert(num_data_ind < MAX_NUM_DATA_IND);
+         break;
+       default:
+-        LOG_W(MAC, "unknown lcid %02x\n", rx_lcid);
++        /* TS 38.321 5.13: a Reserved or unsupported LCID -> discard the received subPDU and any remaining subPDUs. The subPDUs
++         * before it are dropped as well: over the air this was only seen in TBs that passed the 16-bit TB CRC by chance
++         * (TS 38.212 7.2.1, A <= 3824 bits) at 13-16 % DL BLER, where the parse continued byte by byte through the garbage and
++         * handed a "CCCH" SDU to RRC that decoded as RRCReject and dropped the connection (DGX rig, 256QAM, 2026-11-02). */
++        LOG_W(MAC, "unknown lcid %02x: discarding the whole MAC PDU (TS 38.321 5.13)\n", rx_lcid);
++        mac_len = 0;
++        num_data_ind = 0;
++        done = 1;
+         break;
+     }
+     pduP += (mac_subheader_len + mac_len);
+diff --git a/openair2/RRC/NR_UE/rrc_UE.c b/openair2/RRC/NR_UE/rrc_UE.c
+index 3ce6d110..cd4f03a5 100644
+--- a/openair2/RRC/NR_UE/rrc_UE.c
++++ b/openair2/RRC/NR_UE/rrc_UE.c
+@@ -2500,6 +2500,13 @@ static int8_t nr_rrc_ue_decode_ccch(NR_UE_RRC_INST_t *rrc, const NRRrcMacCcchDat
+          break;
+ 
+        case NR_DL_CCCH_MessageType__c1_PR_rrcReject:
++         // TS 38.331 5.3.15.1: the UE acts on RRCReject only while it tries to establish (T300) or resume (T319) a connection.
++         // A connected UE got one from a corrupt TB that passed the 16-bit CRC and lost the link (DGX rig, 2026-11-02).
++         if (!nr_timer_is_active(&rrc->timers_and_constants.T300) && !nr_timer_is_active(&rrc->timers_and_constants.T319)) {
++           RRCLOG_W("Logical Channel DL-CCCH (SRB0), RRCReject ignored: no RRC setup or resume ongoing (TS 38.331 5.3.15.1)\n");
++           rval = 0;
++           break;
++         }
+          RRCLOG_W("Logical Channel DL-CCCH (SRB0), Received RRCReject \n");
+          nr_rrc_process_rrcreject(rrc, dl_ccch_msg->message.choice.c1->choice.rrcReject);
+          rval = 0;
+-- 
+2.34.1
+

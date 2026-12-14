@@ -1,0 +1,37 @@
+# GPU (CUDA) build of the UDP-YOLO inference server.
+# Same as ./Dockerfile but torch/torchvision come from the CUDA wheel index, so
+# ultralytics runs inference on an NVIDIA GPU instead of CPU (~71 ms -> ~5-10 ms/img).
+#
+# Requires on the host: NVIDIA driver + nvidia-container-toolkit (already present on
+# the workstation). Run with GPU access, e.g.:
+#   docker run -d --name yolo-srv --gpus all --network container:open5gs-5gc \
+#       -v /tmp/yololog:/app/log udp-yolo-server:gpu
+#
+# The cu124 torch wheels bundle their own CUDA runtime, so a plain python base is fine
+# (no full nvidia/cuda base image needed). Driver 570.x supports CUDA 12.4.
+FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# CUDA build of torch (vs the CPU index in ./Dockerfile) — this is the only real change.
+RUN pip install --no-cache-dir \
+        --index-url https://download.pytorch.org/whl/cu124 \
+        torch torchvision
+
+RUN pip install --no-cache-dir ultralytics pillow
+
+ARG YOLO_MODEL=yolo12n.pt
+ENV YOLO_MODEL=${YOLO_MODEL}
+RUN python -c "from ultralytics import YOLO; YOLO('${YOLO_MODEL}')"
+
+COPY server.py /app/server.py
+
+ENV UDP_YOLO_PORT=9100 \
+    UDP_YOLO_LOG=/app/log/udp_yolo_server.log
+
+EXPOSE 9100/udp
+CMD ["python3", "-u", "/app/server.py"]

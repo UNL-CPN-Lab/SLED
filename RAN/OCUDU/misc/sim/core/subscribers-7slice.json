@@ -1,0 +1,139 @@
+{
+  "_comment": [
+    "7-SLICE VARIANT of subscribers.json for the OCUDU V-C2 simulation (sim-vc2, 2026-10-29).",
+    "Adds SD4-SD7 (srsapn4-7). The plain sst-1 slice keeps four DNNs: Open5GS allows at most 4 per slice (OGS_MAX_NUM_OF_SESS).",
+    "Default + 7 data slices = 8 = OGS_MAX_NUM_OF_SLICE."
+  ],
+  "defaults": {
+    "key": "fec86ba6eb707ed08905757b1bb44b8f",
+    "opc": "C42449363BBAD02B66D16BC975D77CC1",
+    "amf": "8000",
+    "ambr_bps": 1000000000,
+    "qos_index": 9
+  },
+  "slices": [
+    {
+      "sst": 1,
+      "dnns": [
+        "srsapn",
+        "srsapn1",
+        "srsapn8",
+        "srsapn3"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000001",
+      "dnns": [
+        "srsapn",
+        "srsapn1"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000008",
+      "dnns": [
+        "srsapn",
+        "srsapn8"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000003",
+      "dnns": [
+        "srsapn",
+        "srsapn3"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000004",
+      "dnns": [
+        "srsapn",
+        "srsapn4"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000005",
+      "dnns": [
+        "srsapn",
+        "srsapn5"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000006",
+      "dnns": [
+        "srsapn",
+        "srsapn6"
+      ]
+    },
+    {
+      "sst": 1,
+      "sd": "000007",
+      "dnns": [
+        "srsapn",
+        "srsapn7"
+      ]
+    }
+  ],
+  "subscribers": [
+    {
+      "imsi": "001010000000001",
+      "note": "the real UE"
+    },
+    {
+      "imsi": "001010000000002",
+      "note": "legacy padding"
+    },
+    {
+      "imsi": "001010000000003",
+      "note": "legacy padding"
+    },
+    {
+      "imsi": "001010000000010",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000011",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000012",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000013",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000014",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000015",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000016",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000017",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000018",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000019",
+      "note": "legacy SUCI-garbling padding"
+    },
+    {
+      "imsi": "001010000000020",
+      "note": "legacy SUCI-garbling padding"
+    }
+  ]
+}

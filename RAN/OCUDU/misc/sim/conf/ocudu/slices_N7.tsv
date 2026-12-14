@@ -1,0 +1,7 @@
+1	SD1	1	srsapn1	10.45	10.79.0.11	30	oaitun_ue1
+2	SD8	8	srsapn8	10.46	10.79.0.12	15	oaitun_ue1p2
+3	SD4	4	srsapn4	10.48	10.79.0.14	15	oaitun_ue1p3
+4	SD3	3	srsapn3	10.47	10.79.0.13	10	oaitun_ue1p4
+5	SD5	5	srsapn5	10.49	10.79.0.15	10	oaitun_ue1p5
+6	SD6	6	srsapn6	10.50	10.79.0.16	10	oaitun_ue1p6
+7	SD7	7	srsapn7	10.51	10.79.0.17	10	oaitun_ue1p7

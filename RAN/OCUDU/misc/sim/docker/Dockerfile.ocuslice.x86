@@ -1,0 +1,97 @@
+# syntax=docker/dockerfile:1.4
+# sim-vc2 copy (2026-10-29): only change = "file" is optional (the x86 builder image has no file command). Build args used: BUILDER_IMAGE=ocuslice-builder-zmq:x86 CUDA_ARCH=86 EXTRA_CMAKE_ARGS=-DENABLE_ZEROMQ=ON JOBS=16
+# CUDA-accelerated OCUDU gNB with credit-TDM slicing, native aarch64 build for a DGX Spark (GB10, cc 12.1).
+# Own copy of ~/armbuild/Dockerfile.ocudu.arm64 (not modified there). Differences:
+#   - the builder stage is the cached Arm builder plus libzmq3-dev and ccache (Dockerfile.builder-zmq),
+#   - the build uses a ccache cache mount, so a rebuild after an edit recompiles only what changed,
+#   - the scheduler / MAC unit tests of the slicing work are built and run inside the build.
+# Build context: the OCUDU tree (RAN/OCUDU); this file lives outside it, pass it with -f.
+#   docker build -f misc/sim/docker/Dockerfile.ocuslice.x86 --build-arg BUILDER_IMAGE=ocuslice-builder-zmq:x86 --build-arg CUDA_ARCH=86 --build-arg EXTRA_CMAKE_ARGS=-DENABLE_ZEROMQ=ON -t ocuslice-zmq-x86 .
+# Build args: JOBS (default 16, the most the shared host allows), CUDA_ARCH (120), EXTRA_CMAKE_ARGS (-DMCPU=neoverse-v2).
+
+ARG BUILDER_IMAGE=ocuslice-builder-zmq:arm64
+
+# ---------------------------------------------------------------- build
+FROM ${BUILDER_IMAGE} AS build
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG CUDA_ARCH=120
+ARG JOBS=16
+ARG EXTRA_CMAKE_ARGS="-DMCPU=neoverse-v2"
+ARG CUDA_TESTS="test_crc test_gpu_vs_cpu_encoder pusch_e2e_loopback_test pdsch_tx_loopback_test low_phy_tx_smoke_test test_polar"
+ARG UNIT_TESTS="slice_tdm_test slice_scheduler_test sched_ue_context_test ue_scheduler_test scheduler_policy_test scheduler_test mac_test du_ran_resource_manager_test yaml_roundtrip_gnb_test"
+ARG GTEST_ARGS=""
+
+COPY . /src
+WORKDIR /src/build-arm64
+ENV CCACHE_DIR=/ccache CCACHE_MAXSIZE=20G
+
+RUN --mount=type=cache,id=ocuslice-ccache,target=/ccache \
+    cmake -G Ninja .. \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DENABLE_CUDA=ON \
+        -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH} \
+        -DBUILD_OCUDU_PHY_CUDA_TESTS=ON \
+        -DENABLE_UHD=ON \
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+        -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+        ${EXTRA_CMAKE_ARGS}
+
+RUN --mount=type=cache,id=ocuslice-ccache,target=/ccache \
+    ninja -j${JOBS} gnb && ccache -s | head -12
+
+# Build the CUDA test targets that exist in this tree.
+RUN --mount=type=cache,id=ocuslice-ccache,target=/ccache \
+    set -e; \
+    for t in ${CUDA_TESTS}; do \
+        if ninja -t query "$t" > /dev/null 2>&1; then \
+            echo "== building test target: $t"; ninja -j${JOBS} "$t"; \
+        else \
+            echo "== test target not defined, skipped: $t"; \
+        fi; \
+    done
+
+# Build and run the slicing unit tests (they need no GPU). A failing test fails the image build.
+# The tests that link the gNB libraries are linked against libcuda.so.1, which the build stage does not have (no driver
+# without --gpus): the CUDA stub library stands in for it while the tests are discovered and run here.
+RUN --mount=type=cache,id=ocuslice-ccache,target=/ccache \
+    set -e; \
+    mkdir -p /tmp/cudastub; ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /tmp/cudastub/libcuda.so.1; \
+    export LD_LIBRARY_PATH=/tmp/cudastub:${LD_LIBRARY_PATH}; \
+    for t in ${UNIT_TESTS}; do \
+        if ninja -t query "$t" > /dev/null 2>&1; then \
+            echo "== building unit test: $t"; ninja -j${JOBS} "$t"; \
+        else \
+            echo "== unit test target not defined, skipped: $t"; \
+        fi; \
+    done; \
+    mkdir -p /opt/ocudu/unittests; \
+    for t in ${UNIT_TESTS}; do \
+        f=$(find . -type f -name "$t" -perm -u+x | head -n 1); \
+        if [ -n "$f" ]; then \
+            cp "$f" /opt/ocudu/unittests/; echo "== running $t"; \
+            rc=0; "$f" ${GTEST_ARGS} > /opt/ocudu/unittests/$t.log 2>&1 || rc=$?; \
+            if [ "$rc" != 0 ]; then { grep -n -A3 "FAILED\|Failure\|Expected\|Which is\|actual\|slice 3 owner\|exception\|thrown" /opt/ocudu/unittests/$t.log || true; } | head -60 | cut -c1-300; fi; \
+            tail -n 6 /opt/ocudu/unittests/$t.log; \
+            echo "== $t exit code $rc"; \
+            test "$rc" = 0; \
+        fi; \
+    done
+
+RUN set -e; \
+    mkdir -p /opt/ocudu/bin /opt/ocudu/tests; \
+    cp apps/gnb/gnb /opt/ocudu/bin/; \
+    for t in ${CUDA_TESTS}; do \
+        f=$(find . -type f -name "$t" -perm -u+x | head -n 1); \
+        if [ -n "$f" ]; then cp "$f" /opt/ocudu/tests/; echo "installed $t from $f"; fi; \
+    done; \
+    ls -l /opt/ocudu/bin /opt/ocudu/tests /opt/ocudu/unittests; \
+    (file /opt/ocudu/bin/gnb || true); \
+    (ldd /opt/ocudu/bin/gnb | grep -i "zmq\|uhd" || true)
+
+# ---------------------------------------------------------------- final
+FROM ${BUILDER_IMAGE} AS final
+COPY --from=build /opt/ocudu /opt/ocudu
+ENV PATH=/opt/ocudu/bin:${PATH}

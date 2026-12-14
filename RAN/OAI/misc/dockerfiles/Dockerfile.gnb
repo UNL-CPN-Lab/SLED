@@ -1,0 +1,32 @@
+# Base image with UHD built for this CPU
+ARG UHD_IMAGE=uhd:4.8
+FROM ${UHD_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV OAI_DIR=/root/openairinterface5g
+
+# Copy local OpenAirInterface source (with our slicing changes)
+COPY . $OAI_DIR
+
+# Install OAI build dependencies
+WORKDIR $OAI_DIR/cmake_targets
+RUN ./build_oai -I
+
+# Build gNB + nrUE with telnetsrv and USRP (no AVX512). nrscope is dropped: it does not
+# build against the slicing fork and nothing in the testbed uses it.
+
+# Install networking and debugging tools
+RUN apt update && apt install -y \
+    net-tools iputils-ping traceroute iptables iproute2 \
+    dnsutils tcpdump tshark nmap netcat-openbsd \
+    curl wget htop iotop strace lsof \
+    vim nano jq tree tmux screen less \
+    libjson-c-dev \
+    && apt clean
+
+RUN ./build_oai -w USRP --ninja --gNB --build-lib "telnetsrv" --noavx512 -C
+
+# Build metadata
+COPY BUILD_INFO /root/BUILD_INFO
+
+WORKDIR /root

@@ -1,0 +1,4179 @@
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
+index d43067f7..081ab1b8 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
+@@ -1084,7 +1084,9 @@ static void configure_cli11_pusch_args(CLI::App& app, du_high_unit_pusch_config&
+       ->check(CLI::Range(0, 31));
+   add_option(app, "--min_k2", pusch_params.min_k2, "Minimum value of K2 (difference in slots between PDCCH and PUSCH).")
+       ->capture_default_str()
+-      ->check(CLI::Range(1, 4));
++      // OAI-UE interop (local rig, 2026-09-01): allow the OAI gNB's min_rxtxtime=6 timing. The scheduler
++      // generates k2 candidates up to SCHEDULER_MAX_K2 (11); the validator still enforces min_k2 <= min_k1.
++      ->check(CLI::Range(1, 7));
+   add_option_function<std::string>(
+       app,
+       "--dc_offset",
+@@ -1366,7 +1368,8 @@ static void configure_cli11_pucch_args(CLI::App& app, du_high_unit_pucch_config&
+              "Minimum value of K1 (difference in slots between PDSCH and HARQ-ACK). Lower k1 values will reduce "
+              "latency, but place a stricter requirement on the UE decode latency.")
+       ->capture_default_str()
+-      ->check(CLI::Range(1, 4));
++      // OAI-UE interop: du_high_config.h documents min_k1 in {1..7} (fallback scheduler max k1 = 7).
++      ->check(CLI::Range(1, 7));
+ 
+   add_option(app,
+              "--max_consecutive_kos",
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
+index 22c67821..064052d8 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
+@@ -25,6 +25,7 @@
+ #include "ocudu/scheduler/config/csi_helper.h"
+ #include "ocudu/scheduler/config/sched_cell_config_helpers.h"
+ #include "ocudu/scheduler/config/scheduler_expert_config_factory.h"
++#include "ocudu/scheduler/config/slice_tdm_env.h"
+ #include "ocudu/scheduler/config/scheduler_expert_config_validator.h"
+ #include "ocudu/scheduler/config/time_domain_resource_helper.h"
+ #include <algorithm>
+@@ -425,7 +426,10 @@ generate_du_slicing_rrm_policy_config(span<const std::string>
+       unsigned max_rbs                          = (nof_cell_crbs * cfg.sched_cfg.max_prb_policy_ratio) / 100;
+       unsigned ded_rbs                          = (nof_cell_crbs * cfg.sched_cfg.ded_prb_policy_ratio) / 100;
+       rrm_policy_cfgs.back().rbs                = {ded_rbs, min_rbs, max_rbs};
+-      rrm_policy_cfgs.back().priority           = cfg.sched_cfg.priority;
++      // Weight of the slice in the credit-TDM mode: the maximum PRB policy ratio.
++      rrm_policy_cfgs.back().tdm_weight =
++          std::min(std::max(static_cast<unsigned>(cfg.sched_cfg.max_prb_policy_ratio), 1U), 255U);
++      rrm_policy_cfgs.back().priority = cfg.sched_cfg.priority;
+       rrm_policy_cfgs.back().policy_sched_cfg   = cfg.sched_cfg.slice_policy_cfg.value_or(default_policy_sched_cfg);
+     }
+   }
+@@ -1283,6 +1287,8 @@ static scheduler_expert_config generate_scheduler_expert_config(const du_high_un
+   const du_high_unit_pdcch_config&     pdcch                = cell.pdcch_cfg;
+   const du_high_unit_pusch_config&     pusch                = cell.pusch_cfg;
+   const du_high_unit_scheduler_config& app_sched_expert_cfg = cell.scheduler_cfg;
++  // Credit-TDM network slicing mode (off unless OCUDU_SLICE_TDM=1 is set in the environment).
++  out_cfg.ue.slice_tdm                                      = make_slice_tdm_expert_config_from_env();
+   out_cfg.ue.dl_mcs                                         = {pdsch.min_ue_mcs, pdsch.max_ue_mcs};
+   out_cfg.ue.pdsch_rv_sequence.assign(pdsch.rv_sequence.begin(), pdsch.rv_sequence.end());
+   out_cfg.ue.pdsch_cqi_rep_threshold           = pdsch.cqi_rep_threshold;
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.cpp
+index ff7b33de..37cc526b 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.cpp
+@@ -15,9 +15,11 @@
+ #include "ocudu/ran/rb_id.h"
+ #include "ocudu/ran/transform_precoding/transform_precoding_helpers.h"
+ #include "ocudu/rlc/rlc_config.h"
++#include "ocudu/scheduler/config/slice_tdm_env.h"
+ #include "ocudu/support/math/math_utils.h"
+ #include <algorithm>
+ #include <set>
++#include <string>
+ #include <unordered_map>
+ 
+ using namespace ocudu;
+@@ -1594,6 +1596,34 @@ static bool validate_cell_slicing_config(const du_high_unit_cell_slice_config& s
+   return true;
+ }
+ 
++bool ocudu::warn_if_slicing_ratios_are_used_without_tdm_mode(span<const du_high_unit_cell_slice_config> slices,
++                                                             bool                                       tdm_mode_enabled)
++{
++  if (tdm_mode_enabled) {
++    return false;
++  }
++  std::string limits;
++  for (const auto& slice : slices) {
++    if (slice.sched_cfg.max_prb_policy_ratio >= 100) {
++      continue;
++    }
++    limits += fmt::format("{}sst={} sd={}: {}",
++                          limits.empty() ? "" : ", ",
++                          static_cast<unsigned>(slice.sst),
++                          slice.sd == 0xffffffU ? std::string("none") : std::to_string(slice.sd),
++                          slice.sched_cfg.max_prb_policy_ratio);
++  }
++  if (limits.empty()) {
++    return false;
++  }
++  fmt::print("WARNING: the slicing section sets max_prb_policy_ratio below 100 ({}), but the credit-TDM slicing mode is "
++             "OFF because the environment variable OCUDU_SLICE_TDM is not set to 1. The values are used as hard "
++             "per-slice PRB limits of the standard slicing and no slice hints are sent to the UE. Start the gNB with "
++             "OCUDU_SLICE_TDM=1 to use them as time-division weights.\n",
++             limits);
++  return true;
++}
++
+ /// Validates NTN config for TN bands: only ncells may be configured. Returns true on success, otherwise false.
+ static bool validate_ntn_tn_cell_config(const du_high_unit_cell_ntn_config& ntn, nr_band band)
+ {
+@@ -1760,6 +1790,7 @@ static bool validate_base_cell_unit_config(const du_high_unit_base_cell_config&
+       return false;
+     }
+   }
++  warn_if_slicing_ratios_are_used_without_tdm_mode(config.slice_cfg, slice_tdm_enabled_in_env());
+ 
+   if (config.cg_cfg.periodicity_slots.has_value() and
+       !validate_cell_cg_config(config.cg_cfg, nof_crbs, config.pusch_cfg.nof_harqs)) {
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.h b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.h
+index 9f16ac16..123cb43f 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.h
+@@ -5,10 +5,24 @@
+ #pragma once
+ 
+ #include "du_high_config.h"
++#include "ocudu/adt/span.h"
+ 
+ namespace ocudu {
+ 
+ /// Validates the given DU high configuration. Returns true on success, false otherwise.
+ bool validate_du_high_config(const du_high_unit_config& config);
+ 
++/// \brief Prints a warning, and changes nothing else, when the slicing section sets \c max_prb_policy_ratio limits and
++/// the credit-TDM slicing mode is not enabled.
++///
++/// The credit-TDM mode (environment variable OCUDU_SLICE_TDM=1) takes the maximum PRB policy ratio of each slice as its
++/// time-division weight. Without the mode the same value is a hard limit on the PRBs of the slice, so a configuration
++/// written for the TDM mode that is started without the variable silently runs the standard PRB-ratio slicing.
++/// A slice counts as limited when its \c max_prb_policy_ratio is below 100, which is the default.
++/// \param[in] slices           Slicing section of a cell.
++/// \param[in] tdm_mode_enabled Whether the credit-TDM mode is enabled (see \c slice_tdm_enabled_in_env()).
++/// \return True if the warning was printed.
++bool warn_if_slicing_ratios_are_used_without_tdm_mode(span<const du_high_unit_cell_slice_config> slices,
++                                                      bool                                       tdm_mode_enabled);
++
+ } // namespace ocudu
+diff --git a/configs/gnb_n46_40mhz_slicing_tdm_ota.yml b/configs/gnb_n46_40mhz_slicing_tdm_ota.yml
+new file mode 100644
+index 00000000..3371c8c5
+--- /dev/null
++++ b/configs/gnb_n46_40mhz_slicing_tdm_ota.yml
+@@ -0,0 +1,173 @@
++# OCUDU gNB with credit-TDM network slicing: n46, 40 MHz, 30 kHz SCS, TDD 5 DL / 1 special (6D:4U) / 4 UL per 5 ms,
++# three slices (SST 1 with SD 1, 8, 3) at 60 / 30 / 10, for the X300 over the air with the OAI UE that carries the
++# slicing UE MAC.
++#
++# STATUS. The keys are accepted by the gNB configuration schema (unknown keys are errors) and the file passes the DU-high
++# start-up validation (tests gnb_slicing_tdm_config_test and gnb_slicing_tdm_env_test). This file itself has not been
++# started on a gNB, and no OCUDU gNB with the slicing section has transmitted over the air: the ZeroMQ twin of this file
++# (gnb_n46_40mhz_slicing_tdm_zmq.yml) ran in the simulation. The rest is the validated over-the-air configuration
++# (cuda_accelerated_ocudu/configs/gnb_x300_n46_40mhz_ws.yml, with the GPSDO clock of the SAFE-UE copy).
++#
++# HOW THE SLICING IS SWITCHED ON. The credit-TDM mode is off unless the environment of the gNB process has
++#     OCUDU_SLICE_TDM=1                (docker run -e OCUDU_SLICE_TDM=1 ...)
++# Optional: OCUDU_SLICE_TDM_UL_FALLBACK=1   a UL slot owned by an idle slice may be granted to another slice of the UE. Leave it
++#                                          off with the OAI UE of the testbed: that UE puts only the owner's logical channel
++#                                          into the slot it owns (owner-or-nothing) and would pad such a grant.
++#           OCUDU_SLICE_TDM_DL_FIXED_DEBIT=1   DL credit rule of the OAI gNB (the winner pays a fixed 100 credits)
++#           OCUDU_SLICE_HINT_PERIOD_MS=10   period of the slice hint MAC CE (default 10 ms)
++# Without OCUDU_SLICE_TDM=1 the gNB prints a WARNING at start-up (stdout) when a slice has max_prb_policy_ratio below 100,
++# because the values then act as hard per-slice PRB limits of the standard slicing, and no slice hint is sent.
++# With the mode on, the weight of each slice is its max_prb_policy_ratio (here 60 / 30 / 10; the weights are reduced by their
++# GCD, so the cycle is 6 / 3 / 1 slots), the order of the slicing list defines the slice id the UE learns (1, 2, 3), and the
++# per-slice PRB limits are not used: the slice that owns a slot gets the whole carrier.
++# WEIGHTS. 60 / 30 / 10 for SD 1 / 8 / 3 is the testbed policy. It is NOT what the OAI repository's
++# configs/config4-n46-5500/slice_policy.json holds at the moment (SD 1 = 40, SD 5 = 50, SD 3 = 10, and no row for SD 8, which
++# keeps max_ratio 100 on the OAI gNB): shares measured against the two gNBs are comparable only when both carry the same three
++# weights, so set the OAI rows for SD 1, 8 and 3 to 60, 30 and 10 (or change the three max_prb_policy_ratio values below).
++#
++# THINGS TO CHECK BEFORE USE (marked PLACEHOLDER-CHECK below):
++#   - the AMF address (the core of the machine that runs the gNB),
++#   - the frequency (dl_arfcn 767332 = 5509.98 MHz is the validated n46 channel; for n78 at 3.6 GHz change band, arfcn
++#     and the CORESET#0 index),
++#   - the gains (tx_gain 1 and rx_gain 10 are the validated values on this rig; the X300 address and clock source are those
++#     of this rig as well).
++
++cu_cp:
++  amf:
++    addrs: AMF_ADDRESS_PLACEHOLDER       # PLACEHOLDER-CHECK: address of the AMF (must be edited, the file does not parse as is)
++    port: 38412
++    bind_addrs: GNB_BIND_ADDRESS_PLACEHOLDER   # PLACEHOLDER-CHECK: local address that reaches the AMF
++    supported_tracking_areas:
++      - tac: 7
++        plmn_list:
++          - plmn: "00101"
++            tai_slice_support_list:
++              - sst: 1
++                sd: 1
++              - sst: 1
++                sd: 8
++              - sst: 1
++                sd: 3
++
++cu_up:
++  ngu:
++    socket:
++      - bind_addr: GNB_BIND_ADDRESS_PLACEHOLDER   # PLACEHOLDER-CHECK: local address for the UPF (N3)
++
++cell_cfg:
++  dl_arfcn: 767332          # PLACEHOLDER-CHECK frequency: 5509.98 MHz, the validated 40 MHz n46 channel at 5.5 GHz
++  band: 46
++  channel_bandwidth_MHz: 40
++  common_scs: 30
++  plmn: "00101"
++  tac: 7
++  pci: 1
++  nof_antennas_dl: 1
++  nof_antennas_ul: 1
++  prach:
++    prach_config_index: 7
++    zero_correlation_zone: 13
++  csi:
++    csi_rs_enabled: false       # old OAI UE: no TRS handling
++  pucch:
++    nof_cell_csi_res: 0         # required when CSI is disabled
++    min_k1: 6                   # OAI UE needs 6 slots (needs the Range(1,7) interop patch)
++  pdcch:
++    common:
++      coreset0_index: 12        # Table 13-4 idx 12 (needs the n46 Rel-15 CORESET#0 interop patch in band_helper.cpp)
++    dedicated:
++      ss2_type: ue_dedicated
++      dci_format_0_1_and_1_1: false
++  pdsch:
++    mcs_table: qam64
++    olla_max_cqi_offset: 12
++    olla_cqi_inc_step: 0.01
++  pusch:
++    mcs_table: qam64
++    min_k2: 6
++  # NOTE on UL shares: the OAI UE counts the special slot (6 DL / 4 UL symbols) as an UL-capable slot when it ranks the UL
++  # slots, so this gNB must count it too, but OCUDU grants PUSCH only in full UL slots. The 60 percent slice owns both special
++  # slots of the frame and cannot use them, so the effective UL shares are about 50 / 37.5 / 12.5 percent. With
++  # nof_ul_symbols: 0 (on the gNB, which broadcasts it, so the UE follows) the special slot is no longer UL-capable and the
++  # shares are exact. Not changed here: it alters the validated cell (PUCCH uses the special slot's UL symbols). The file
++  # gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml has that change: the OAI UE attached with it in the simulation (S2: 0 UL symbols,
++  # 3 PDU sessions, 3 pings), so its PUCCH and k1 set is verified in simulation only.
++  tdd_ul_dl_cfg:
++    dl_ul_tx_period: 10     # slots @ 30 kHz = 5 ms
++    nof_dl_slots: 5
++    nof_dl_symbols: 6
++    nof_ul_slots: 4
++    nof_ul_symbols: 4
++  # Credit-TDM slices, in this order: slice id 1 (SD 1, weight 60), slice id 2 (SD 8, weight 30), slice id 3 (SD 3, weight 10).
++  slicing:
++    - sst: 1
++      sd: 1
++      sched_cfg:
++        max_prb_policy_ratio: 60    # the TDM weight of the slice (the key is accepted by the schema)
++    - sst: 1
++      sd: 8
++      sched_cfg:
++        max_prb_policy_ratio: 30
++    - sst: 1
++      sd: 3
++      sched_cfg:
++        max_prb_policy_ratio: 10
++
++# RLC UM on the DRBs, as in the validated configuration (RLC AM status exchange with the OAI UE is an open issue there).
++qos:
++  -
++    five_qi: 9
++    pdcp:
++      tx:
++        sn: 18
++        discard_timer: 1500
++        status_report_required: false
++      rx:
++        sn: 18
++        t_reordering: 220
++        out_of_order_delivery: false
++    f1u_cu_up:
++      backoff_timer: 5
++    f1u_du:
++      backoff_timer: 5
++    rlc:
++      mode: um-bidir
++      um-bidir:
++        tx:
++          sn: 12
++          queue-size: 16384
++          queue-bytes: 6172672
++        rx:
++          sn: 12
++          t-reassembly: 100
++
++ru_sdr:
++  device_driver: uhd
++  device_args: type=x300,addr=192.168.40.2,master_clock_rate=184.32e6,send_frame_size=8000,recv_frame_size=8000   # PLACEHOLDER-CHECK: X300 address of this rig
++  srate: 46.08
++  otw_format: sc16
++  clock: gpsdo              # the X300s carry GPSDOs now
++  sync: gpsdo
++  tx_gain: 1                # PLACEHOLDER-CHECK gain: validated on this rig (about OAI att_tx 30)
++  rx_gain: 10               # PLACEHOLDER-CHECK gain: validated on this rig (30 overdrove the RX)
++
++expert_phy:
++  pusch_acceleration_mode: disabled
++  pdsch_acceleration_mode: disabled
++  srs_acceleration_mode: disabled
++  prach_acceleration_mode: disabled
++
++# GPU memory: the resident PUSCH decoder pool is capped by the environment of the gNB process
++#     OCUDU_PUSCH_RESIDENT_DECODER_POOL=4
++expert_execution:
++  threads:
++    upper_phy:
++      max_pusch_and_srs_concurrency: 4
++
++log:
++  filename: /tmp/gnb.log
++  all_level: info
++
++pcap:
++  mac_enable: false
++  ngap_enable: false
+diff --git a/configs/gnb_n46_40mhz_slicing_tdm_zmq.yml b/configs/gnb_n46_40mhz_slicing_tdm_zmq.yml
+new file mode 100644
+index 00000000..f420f6bf
+--- /dev/null
++++ b/configs/gnb_n46_40mhz_slicing_tdm_zmq.yml
+@@ -0,0 +1,166 @@
++# OCUDU gNB with credit-TDM network slicing for the SIMULATED test: n46, 40 MHz, 30 kHz SCS, TDD 5 DL / 1 special (6D:4U) /
++# 4 UL per 5 ms, three slices (SST 1 with SD 1, 8, 3) at 60 / 30 / 10. The radio is the ZeroMQ driver (no X300, nothing is
++# transmitted): the gNB listens on tcp://*:2000 for the UE side and connects to tcp://localhost:2001 (ZMQ-to-rfsim bridge).
++#
++# STATUS. The keys are accepted by the gNB configuration schema (unknown keys are errors) and the file passes the DU-high
++# start-up validation (tests gnb_slicing_tdm_config_test and gnb_slicing_tdm_env_test). The file was started on a gNB in the
++# ZeroMQ simulation (S2 run v1 on dgx2 with image ocuslice-cuda-arm64:a921bc1, CPU L1): the OAI UE attached, three PDU
++# sessions came up, and the measured UL shares were 49.9 / 37.4 / 12.7 and the DL shares 61.1 / 29.2 / 9.7 percent. It has
++# not been run over the air. The rest follows the validated over-the-air configuration
++# (cuda_accelerated_ocudu/configs/gnb_x300_n46_40mhz_ws.yml). In ZMQ mode the gains must be 0 dB or lower.
++#
++# HOW THE SLICING IS SWITCHED ON. The credit-TDM mode is off unless the environment of the gNB process has
++#     OCUDU_SLICE_TDM=1                (docker run -e OCUDU_SLICE_TDM=1 ...)
++# Optional: OCUDU_SLICE_TDM_UL_FALLBACK=1   a UL slot owned by an idle slice may be granted to another slice of the UE. Leave it
++#                                          off with the OAI UE of the testbed: that UE puts only the owner's logical channel
++#                                          into the slot it owns (owner-or-nothing) and would pad such a grant.
++#           OCUDU_SLICE_TDM_DL_FIXED_DEBIT=1   DL credit rule of the OAI gNB (the winner pays a fixed 100 credits)
++#           OCUDU_SLICE_HINT_PERIOD_MS=10   period of the slice hint MAC CE (default 10 ms)
++# Without OCUDU_SLICE_TDM=1 the gNB prints a WARNING at start-up (stdout) when a slice has max_prb_policy_ratio below 100,
++# because the values then act as hard per-slice PRB limits of the standard slicing, and no slice hint is sent.
++# With the mode on, the weight of each slice is its max_prb_policy_ratio (here 60 / 30 / 10; the weights are reduced by their
++# GCD, so the cycle is 6 / 3 / 1 slots), the order of the slicing list defines the slice id the UE learns (1, 2, 3), and the
++# per-slice PRB limits are not used: the slice that owns a slot gets the whole carrier.
++# WEIGHTS. 60 / 30 / 10 for SD 1 / 8 / 3 is the testbed policy. It is NOT what the OAI repository's
++# configs/config4-n46-5500/slice_policy.json holds at the moment (SD 1 = 40, SD 5 = 50, SD 3 = 10, and no row for SD 8, which
++# keeps max_ratio 100 on the OAI gNB): shares measured against the two gNBs are comparable only when both carry the same three
++# weights, so set the OAI rows for SD 1, 8 and 3 to 60, 30 and 10 (or change the three max_prb_policy_ratio values below).
++#
++# THINGS TO CHECK BEFORE USE (marked PLACEHOLDER-CHECK below): the AMF address and the local bind address.
++
++cu_cp:
++  amf:
++    addrs: AMF_ADDRESS_PLACEHOLDER       # PLACEHOLDER-CHECK: address of the AMF (must be edited, the file does not parse as is)
++    port: 38412
++    bind_addrs: GNB_BIND_ADDRESS_PLACEHOLDER   # PLACEHOLDER-CHECK: local address that reaches the AMF
++    supported_tracking_areas:
++      - tac: 7
++        plmn_list:
++          - plmn: "00101"
++            tai_slice_support_list:
++              - sst: 1
++                sd: 1
++              - sst: 1
++                sd: 8
++              - sst: 1
++                sd: 3
++
++cu_up:
++  ngu:
++    socket:
++      - bind_addr: GNB_BIND_ADDRESS_PLACEHOLDER   # PLACEHOLDER-CHECK: local address for the UPF (N3)
++
++cell_cfg:
++  dl_arfcn: 767332          # 5509.98 MHz, the validated 40 MHz n46 channel (only a label with the ZMQ radio)
++  band: 46
++  channel_bandwidth_MHz: 40
++  common_scs: 30
++  plmn: "00101"
++  tac: 7
++  pci: 1
++  nof_antennas_dl: 1
++  nof_antennas_ul: 1
++  prach:
++    prach_config_index: 7
++    zero_correlation_zone: 13
++  csi:
++    csi_rs_enabled: false       # old OAI UE: no TRS handling
++  pucch:
++    nof_cell_csi_res: 0         # required when CSI is disabled
++    min_k1: 6                   # OAI UE needs 6 slots (needs the Range(1,7) interop patch)
++  pdcch:
++    common:
++      coreset0_index: 12        # Table 13-4 idx 12 (needs the n46 Rel-15 CORESET#0 interop patch in band_helper.cpp)
++    dedicated:
++      ss2_type: ue_dedicated
++      dci_format_0_1_and_1_1: false
++  pdsch:
++    mcs_table: qam64
++    olla_max_cqi_offset: 12
++    olla_cqi_inc_step: 0.01
++  pusch:
++    mcs_table: qam64
++    min_k2: 6
++  # NOTE on UL shares: the OAI UE counts the special slot (6 DL / 4 UL symbols) as an UL-capable slot when it ranks the UL
++  # slots, so this gNB must count it too, but OCUDU grants PUSCH only in full UL slots. The 60 percent slice owns both special
++  # slots of the frame and cannot use them, so the effective UL shares are about 50 / 37.5 / 12.5 percent. With
++  # nof_ul_symbols: 0 (on the gNB, which broadcasts it, so the UE follows) the special slot is no longer UL-capable and the
++  # shares are exact. Not changed here: it alters the validated cell (PUCCH uses the special slot's UL symbols). The file
++  # gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml has that change: the OAI UE attached with it in the simulation (S2: 0 UL symbols,
++  # 3 PDU sessions, 3 pings), so its PUCCH and k1 set is verified in simulation only.
++  tdd_ul_dl_cfg:
++    dl_ul_tx_period: 10     # slots @ 30 kHz = 5 ms
++    nof_dl_slots: 5
++    nof_dl_symbols: 6
++    nof_ul_slots: 4
++    nof_ul_symbols: 4
++  # Credit-TDM slices, in this order: slice id 1 (SD 1, weight 60), slice id 2 (SD 8, weight 30), slice id 3 (SD 3, weight 10).
++  slicing:
++    - sst: 1
++      sd: 1
++      sched_cfg:
++        max_prb_policy_ratio: 60    # the TDM weight of the slice (the key is accepted by the schema)
++    - sst: 1
++      sd: 8
++      sched_cfg:
++        max_prb_policy_ratio: 30
++    - sst: 1
++      sd: 3
++      sched_cfg:
++        max_prb_policy_ratio: 10
++
++# RLC UM on the DRBs, as in the validated configuration (RLC AM status exchange with the OAI UE is an open issue there).
++qos:
++  -
++    five_qi: 9
++    pdcp:
++      tx:
++        sn: 18
++        discard_timer: 1500
++        status_report_required: false
++      rx:
++        sn: 18
++        t_reordering: 220
++        out_of_order_delivery: false
++    f1u_cu_up:
++      backoff_timer: 5
++    f1u_du:
++      backoff_timer: 5
++    rlc:
++      mode: um-bidir
++      um-bidir:
++        tx:
++          sn: 12
++          queue-size: 16384
++          queue-bytes: 6172672
++        rx:
++          sn: 12
++          t-reassembly: 100
++
++ru_sdr:
++  device_driver: zmq
++  device_args: tx_port=tcp://*:2000,rx_port=tcp://localhost:2001,base_srate=46.08e6
++  srate: 46.08
++  tx_gain: 0                # ZMQ mode: the gains must not be above 0 dB
++  rx_gain: 0
++
++expert_phy:
++  pusch_acceleration_mode: disabled
++  pdsch_acceleration_mode: disabled
++  srs_acceleration_mode: disabled
++  prach_acceleration_mode: disabled
++
++# GPU memory: the resident PUSCH decoder pool is capped by the environment of the gNB process
++#     OCUDU_PUSCH_RESIDENT_DECODER_POOL=4
++expert_execution:
++  threads:
++    upper_phy:
++      max_pusch_and_srs_concurrency: 4
++
++log:
++  filename: /tmp/gnb_zmq.log
++  all_level: info
++
++pcap:
++  mac_enable: false
++  ngap_enable: false
+diff --git a/configs/gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml b/configs/gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml
+new file mode 100644
+index 00000000..8e80a2f6
+--- /dev/null
++++ b/configs/gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml
+@@ -0,0 +1,168 @@
++# OCUDU gNB with credit-TDM network slicing for the SIMULATED test, special slot WITHOUT uplink symbols: n46, 40 MHz, 30 kHz
++# SCS, TDD 5 DL / 1 special (6 DL symbols, 0 UL symbols) / 4 UL per 5 ms, three slices (SST 1 with SD 1, 8, 3) at 60 / 30 / 10.
++# This is gnb_n46_40mhz_slicing_tdm_zmq.yml with one change: tdd_ul_dl_cfg.nof_ul_symbols is 0 instead of 4. The radio is the
++# ZeroMQ driver (no X300, nothing is transmitted): the gNB listens on tcp://*:2000 for the UE side and connects to
++# tcp://localhost:2001 (ZMQ-to-rfsim bridge).
++#
++# STATUS. The keys are accepted by the gNB configuration schema and the file passes the DU-high start-up validation (tests
++# gnb_slicing_tdm_config_test and gnb_slicing_tdm_env_test). The file was started on a gNB in the ZeroMQ simulation only. In the
++# S2 run on dgx2 (image ocuslice-cuda-arm64:a921bc1, CPU L1) the OAI UE attached with nof_ul_symbols: 0, logged "6 DL symbols,
++# 0 UL symbols", set up 3 PDU sessions and answered 3 pings (one per session); the S3 run (dgx1, image
++# ocuslice-cuda13-arm64:a921bc1, GPU L1) used the same setting. The PUCCH and k1 set of this special-slot pattern is therefore
++# verified in simulation only: it has not been run over the air, and the validated over-the-air cell has 4 UL symbols in the
++# special slot (see gnb_n46_40mhz_slicing_tdm_ota.yml). In ZMQ mode the gains must be 0 dB or lower.
++#
++# HOW THE SLICING IS SWITCHED ON. The credit-TDM mode is off unless the environment of the gNB process has
++#     OCUDU_SLICE_TDM=1                (docker run -e OCUDU_SLICE_TDM=1 ...)
++# Optional: OCUDU_SLICE_TDM_UL_FALLBACK=1   a UL slot owned by an idle slice may be granted to another slice of the UE. Leave it
++#                                          off with the OAI UE of the testbed: that UE puts only the owner's logical channel
++#                                          into the slot it owns (owner-or-nothing) and would pad such a grant.
++#           OCUDU_SLICE_TDM_DL_FIXED_DEBIT=1   DL credit rule of the OAI gNB (the winner pays a fixed 100 credits)
++#           OCUDU_SLICE_HINT_PERIOD_MS=10   period of the slice hint MAC CE (default 10 ms)
++# Without OCUDU_SLICE_TDM=1 the gNB prints a WARNING at start-up (stdout) when a slice has max_prb_policy_ratio below 100,
++# because the values then act as hard per-slice PRB limits of the standard slicing, and no slice hint is sent.
++# With the mode on, the weight of each slice is its max_prb_policy_ratio (here 60 / 30 / 10; the weights are reduced by their
++# GCD, so the cycle is 6 / 3 / 1 slots), the order of the slicing list defines the slice id the UE learns (1, 2, 3), and the
++# per-slice PRB limits are not used: the slice that owns a slot gets the whole carrier.
++# WEIGHTS. 60 / 30 / 10 for SD 1 / 8 / 3 is the testbed policy. It is NOT what the OAI repository's
++# configs/config4-n46-5500/slice_policy.json holds at the moment (SD 1 = 40, SD 5 = 50, SD 3 = 10, and no row for SD 8, which
++# keeps max_ratio 100 on the OAI gNB): shares measured against the two gNBs are comparable only when both carry the same three
++# weights, so set the OAI rows for SD 1, 8 and 3 to 60, 30 and 10 (or change the three max_prb_policy_ratio values below).
++#
++# THINGS TO CHECK BEFORE USE (marked PLACEHOLDER-CHECK below): the AMF address and the local bind address.
++
++cu_cp:
++  amf:
++    addrs: AMF_ADDRESS_PLACEHOLDER       # PLACEHOLDER-CHECK: address of the AMF (must be edited, the file does not parse as is)
++    port: 38412
++    bind_addrs: GNB_BIND_ADDRESS_PLACEHOLDER   # PLACEHOLDER-CHECK: local address that reaches the AMF
++    supported_tracking_areas:
++      - tac: 7
++        plmn_list:
++          - plmn: "00101"
++            tai_slice_support_list:
++              - sst: 1
++                sd: 1
++              - sst: 1
++                sd: 8
++              - sst: 1
++                sd: 3
++
++cu_up:
++  ngu:
++    socket:
++      - bind_addr: GNB_BIND_ADDRESS_PLACEHOLDER   # PLACEHOLDER-CHECK: local address for the UPF (N3)
++
++cell_cfg:
++  dl_arfcn: 767332          # 5509.98 MHz, the validated 40 MHz n46 channel (only a label with the ZMQ radio)
++  band: 46
++  channel_bandwidth_MHz: 40
++  common_scs: 30
++  plmn: "00101"
++  tac: 7
++  pci: 1
++  nof_antennas_dl: 1
++  nof_antennas_ul: 1
++  prach:
++    prach_config_index: 7
++    zero_correlation_zone: 13
++  csi:
++    csi_rs_enabled: false       # old OAI UE: no TRS handling
++  pucch:
++    nof_cell_csi_res: 0         # required when CSI is disabled
++    min_k1: 6                   # OAI UE needs 6 slots (needs the Range(1,7) interop patch)
++  pdcch:
++    common:
++      coreset0_index: 12        # Table 13-4 idx 12 (needs the n46 Rel-15 CORESET#0 interop patch in band_helper.cpp)
++    dedicated:
++      ss2_type: ue_dedicated
++      dci_format_0_1_and_1_1: false
++  pdsch:
++    mcs_table: qam64
++    olla_max_cqi_offset: 12
++    olla_cqi_inc_step: 0.01
++  pusch:
++    mcs_table: qam64
++    min_k2: 6
++  # NOTE on UL shares: with nof_ul_symbols: 0 the special slot has no uplink symbols, so neither this gNB nor the OAI UE (which
++  # follows the TDD configuration that the gNB broadcasts) counts it as an UL-capable slot when ranking the UL slots: only the
++  # 4 full UL slots are ranked, and OCUDU, which grants PUSCH only in full UL slots, can use every slot that its owner has.
++  # The UL shares at the MAC are then exactly 60 / 30 / 10. With nof_ul_symbols: 4 (the validated over-the-air cell, file
++  # gnb_n46_40mhz_slicing_tdm_zmq.yml) the special slot is UL-capable for the UE, the 60 percent slice owns both special slots of
++  # the frame and OCUDU cannot grant them, so the effective UL shares are about 50 / 37.5 / 12.5 percent.
++  tdd_ul_dl_cfg:
++    dl_ul_tx_period: 10     # slots @ 30 kHz = 5 ms
++    nof_dl_slots: 5
++    nof_dl_symbols: 6
++    nof_ul_slots: 4
++    nof_ul_symbols: 0       # no UL symbols in the special slot (the OTA cell has 4)
++  # Credit-TDM slices, in this order: slice id 1 (SD 1, weight 60), slice id 2 (SD 8, weight 30), slice id 3 (SD 3, weight 10).
++  slicing:
++    - sst: 1
++      sd: 1
++      sched_cfg:
++        max_prb_policy_ratio: 60    # the TDM weight of the slice (the key is accepted by the schema)
++    - sst: 1
++      sd: 8
++      sched_cfg:
++        max_prb_policy_ratio: 30
++    - sst: 1
++      sd: 3
++      sched_cfg:
++        max_prb_policy_ratio: 10
++
++# RLC UM on the DRBs, as in the validated configuration (RLC AM status exchange with the OAI UE is an open issue there).
++qos:
++  -
++    five_qi: 9
++    pdcp:
++      tx:
++        sn: 18
++        discard_timer: 1500
++        status_report_required: false
++      rx:
++        sn: 18
++        t_reordering: 220
++        out_of_order_delivery: false
++    f1u_cu_up:
++      backoff_timer: 5
++    f1u_du:
++      backoff_timer: 5
++    rlc:
++      mode: um-bidir
++      um-bidir:
++        tx:
++          sn: 12
++          queue-size: 16384
++          queue-bytes: 6172672
++        rx:
++          sn: 12
++          t-reassembly: 100
++
++ru_sdr:
++  device_driver: zmq
++  device_args: tx_port=tcp://*:2000,rx_port=tcp://localhost:2001,base_srate=46.08e6
++  srate: 46.08
++  tx_gain: 0                # ZMQ mode: the gains must not be above 0 dB
++  rx_gain: 0
++
++expert_phy:
++  pusch_acceleration_mode: disabled
++  pdsch_acceleration_mode: disabled
++  srs_acceleration_mode: disabled
++  prach_acceleration_mode: disabled
++
++# GPU memory: the resident PUSCH decoder pool is capped by the environment of the gNB process
++#     OCUDU_PUSCH_RESIDENT_DECODER_POOL=4
++expert_execution:
++  threads:
++    upper_phy:
++      max_pusch_and_srs_concurrency: 4
++
++log:
++  filename: /tmp/gnb_zmq.log
++  all_level: info
++
++pcap:
++  mac_enable: false
++  ngap_enable: false
+diff --git a/include/ocudu/ran/logical_channel/lcid_dl_sch.h b/include/ocudu/ran/logical_channel/lcid_dl_sch.h
+index 1e375c1d..693a33c2 100644
+--- a/include/ocudu/ran/logical_channel/lcid_dl_sch.h
++++ b/include/ocudu/ran/logical_channel/lcid_dl_sch.h
+@@ -29,6 +29,11 @@ public:
+     MIN_RESERVED = 33,
+     MAX_RESERVED = 51,
+ 
++    /// \brief Slice hint CE (local use of a reserved value, not defined in TS 38.321). Fixed size CE of 3 octets that
++    /// announces to a UE one of its slices: slice identifier, LCID of the slice data bearer and slice weight. A UE that
++    /// knows the weights of its slices derives the owner of each UL slot without per-slot signalling.
++    SLICE_HINT = 0b101110,
++
+     RECOMMENDED_BIT_RATE = 0b101111,
+ 
+     // TODO: Add remaining.
+@@ -61,7 +66,7 @@ public:
+   constexpr underlying_type value() const { return lcid_val; }
+ 
+   /// Whether LCID is an MAC CE
+-  constexpr bool is_ce() const { return lcid_val <= PADDING and lcid_val >= RECOMMENDED_BIT_RATE; }
++  constexpr bool is_ce() const { return lcid_val <= PADDING and lcid_val >= SLICE_HINT; }
+ 
+   /// Whether LCID belongs to a Radio Bearer Logical Channel
+   constexpr bool is_sdu() const { return lcid_val <= LCID32 and lcid_val >= CCCH; }
+@@ -72,10 +77,10 @@ public:
+     return (lcid_t)lcid_val;
+   }
+ 
+-  /// Returns false for all reserved values in Table 6.2.1-1 and 6.2.1-2
++  /// Returns false for all reserved values in Table 6.2.1-1 and 6.2.1-2, except for the locally defined slice hint CE.
+   constexpr bool is_valid() const
+   {
+-    return lcid_val <= PADDING and (lcid_val < MIN_RESERVED or lcid_val > MAX_RESERVED);
++    return lcid_val <= PADDING and (lcid_val < MIN_RESERVED or lcid_val > MAX_RESERVED or lcid_val == SLICE_HINT);
+   }
+ 
+   constexpr bool is_var_len_ce() const { return false; }
+@@ -93,6 +98,8 @@ public:
+         return 0;
+       case TA_CMD:
+         return 1;
++      case SLICE_HINT:
++        return 3;
+       case UE_CON_RES_ID:
+         return 6;
+       case PADDING:
+diff --git a/include/ocudu/scheduler/config/scheduler_expert_config.h b/include/ocudu/scheduler/config/scheduler_expert_config.h
+index 22802915..9630d68c 100644
+--- a/include/ocudu/scheduler/config/scheduler_expert_config.h
++++ b/include/ocudu/scheduler/config/scheduler_expert_config.h
+@@ -130,6 +130,34 @@ struct scheduler_ta_control_config {
+   float outlier_detection_zscore_threshold = 1.75F;
+ };
+ 
++/// \brief Parameters of the credit-TDM network slicing mode.
++///
++/// In this mode the RAN slices share time instead of bandwidth: in each slot one slice owns the whole carrier, and the
++/// share of a slice is its weight (the maximum PRB policy ratio of the slice) over the sum of the weights. A UE with a
++/// single slice may start a new transmission only in the slots its slice owns, according to a cell-wide map of the
++/// slices that are held by single-slice UEs. For a UE with several slices, one slice owns each DL slot (credit round
++/// robin among the slices that have data) and the UL slots are mapped to the slices by a deterministic function that the
++/// UE evaluates too, after it has been told the slice weights by the slice hint MAC CE. HARQ retransmissions are never
++/// gated.
++struct scheduler_slice_tdm_expert_config {
++  /// Whether the credit-TDM mode is enabled. The default is off, which keeps the standard slicing behaviour.
++  bool enabled = false;
++  /// \brief Whether a UL slot that is owned by a slice with no pending UL data may be granted to another slice of the
++  /// same UE. Disabled by default (owner-or-nothing), which is the hard-isolation behaviour.
++  bool ul_work_conserving = false;
++  /// \brief Debit of the winner of the DL credit round robin of a UE with several slices. Every slice with pending DL
++  /// data earns its weight in credit at each DL slot, the one with most credit owns the slot and pays. By default it
++  /// pays the sum of the weights that were earned, which splits the slots in proportion to the weights among the slices
++  /// that have data, whatever the subset. If enabled, it pays a fixed 100 credits, as the reference gNB does: the two are
++  /// identical while all slices have data and the weights add up to 100, but with a subset of the slices active the
++  /// fixed debit gives a different split (weights 60 and 10 active: 3:1 instead of 6:1). In both cases a slice that is
++  /// alone with data owns the slot without earning or paying credit, as in the reference gNB.
++  bool dl_fixed_credit_debit = false;
++  /// Period of the slice hint MAC CEs sent to UEs that hold two or more slices. The hints are also sent as soon as the
++  /// configuration of the UE is applied.
++  std::chrono::milliseconds hint_period{10};
++};
++
+ /// \brief UE scheduling statically configurable expert parameters.
+ struct scheduler_ue_expert_config {
+   /// Range of allowed MCS indices for DL UE scheduling. To use a fixed mcs, set the minimum mcs equal to the maximum.
+@@ -223,6 +251,8 @@ struct scheduler_ue_expert_config {
+   /// \bierf Defines a time window starting from the last sent aperiodic SRS within which any new allocation of
+   /// aperiodic SRS is not allowed. Only applies to aperiodic SRS.
+   std::optional<srs_periodicity> srs_prohibit_time;
++  /// Credit-TDM network slicing parameters.
++  scheduler_slice_tdm_expert_config slice_tdm;
+ };
+ 
+ /// \brief System Information scheduling statically configurable expert parameters.
+diff --git a/include/ocudu/scheduler/config/slice_rrm_policy_config.h b/include/ocudu/scheduler/config/slice_rrm_policy_config.h
+index 9e8c3510..2c9b3a27 100644
+--- a/include/ocudu/scheduler/config/slice_rrm_policy_config.h
++++ b/include/ocudu/scheduler/config/slice_rrm_policy_config.h
+@@ -25,6 +25,10 @@ struct slice_rrm_policy_config {
+   unsigned priority = 0;
+   /// Policy scheduler configuration for the slice.
+   scheduler_policy_config policy_sched_cfg = time_qos_scheduler_config{};
++  /// \brief Weight of the slice in the credit-TDM mode, {1,...,255}, which is the maximum PRB policy ratio of the slice.
++  /// Zero means that no weight was provided; the scheduler then derives it from the maximum number of RBs.
++  /// Only used when the credit-TDM mode is enabled (see \c scheduler_ue_expert_config::slice_tdm).
++  unsigned tdm_weight = 0;
+ };
+ 
+ } // namespace ocudu
+diff --git a/include/ocudu/scheduler/config/slice_tdm_env.h b/include/ocudu/scheduler/config/slice_tdm_env.h
+new file mode 100644
+index 00000000..b3733e4d
+--- /dev/null
++++ b/include/ocudu/scheduler/config/slice_tdm_env.h
+@@ -0,0 +1,47 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#pragma once
++
++#include "ocudu/scheduler/config/scheduler_expert_config.h"
++#include <cstdlib>
++
++namespace ocudu {
++
++/// \brief Reads the parameters of the credit-TDM network slicing mode from the environment.
++///
++/// - OCUDU_SLICE_TDM=1: enables the mode. Unset or 0 keeps the standard slicing behaviour.
++/// - OCUDU_SLICE_TDM_UL_FALLBACK=1: a UL slot owned by a slice with no pending UL data may be granted to another slice
++///   of the same UE (work-conserving). Unset keeps the hard-isolation (owner-or-nothing) behaviour.
++/// - OCUDU_SLICE_TDM_DL_FIXED_DEBIT=1: the winner of the DL credit round robin pays a fixed 100 credits, like the
++///   reference gNB, instead of the sum of the weights earned in the slot. Unset: proportional among active slices.
++/// - OCUDU_SLICE_HINT_PERIOD_MS=N: period of the slice hint MAC CEs, {1,...,1000}. Default 10.
++inline scheduler_slice_tdm_expert_config make_slice_tdm_expert_config_from_env()
++{
++  auto is_set = [](const char* name) {
++    const char* value = std::getenv(name);
++    return value != nullptr and std::atoi(value) > 0;
++  };
++
++  scheduler_slice_tdm_expert_config cfg;
++  cfg.enabled            = is_set("OCUDU_SLICE_TDM");
++  cfg.ul_work_conserving = is_set("OCUDU_SLICE_TDM_UL_FALLBACK");
++  cfg.dl_fixed_credit_debit = is_set("OCUDU_SLICE_TDM_DL_FIXED_DEBIT");
++  if (const char* period = std::getenv("OCUDU_SLICE_HINT_PERIOD_MS")) {
++    const int period_ms = std::atoi(period);
++    if (period_ms >= 1 and period_ms <= 1000) {
++      cfg.hint_period = std::chrono::milliseconds{period_ms};
++    }
++  }
++  return cfg;
++}
++
++/// Whether the credit-TDM network slicing mode is enabled in the environment.
++inline bool slice_tdm_enabled_in_env()
++{
++  const char* value = std::getenv("OCUDU_SLICE_TDM");
++  return value != nullptr and std::atoi(value) > 0;
++}
++
++} // namespace ocudu
+diff --git a/include/ocudu/scheduler/result/pdsch_info.h b/include/ocudu/scheduler/result/pdsch_info.h
+index 4b9b0c9d..4284e959 100644
+--- a/include/ocudu/scheduler/result/pdsch_info.h
++++ b/include/ocudu/scheduler/result/pdsch_info.h
+@@ -97,13 +97,31 @@ struct ta_cmd_ce_payload {
+   unsigned                   ta_cmd;
+ };
+ 
++/// \brief Slice hint CE payload (local, not defined in TS 38.321). See \c lcid_dl_sch_t::SLICE_HINT.
++///
++/// Wire format after the one-octet subheader (R, R, LCID=0x2E): three octets, in this order.
++struct slice_hint_ce_payload {
++  /// Identifier of the slice announced to the UE. The slices of a UE are ordered by this value.
++  uint8_t slice_id;
++  /// LCID of the data bearer of the slice. 0xFF if the slice has no data bearer.
++  uint8_t target_lcid;
++  /// Weight of the slice in the time-division share, {1,...,255}.
++  uint8_t weight;
++
++  bool operator==(const slice_hint_ce_payload& rhs) const
++  {
++    return slice_id == rhs.slice_id and target_lcid == rhs.target_lcid and weight == rhs.weight;
++  }
++  bool operator!=(const slice_hint_ce_payload& rhs) const { return not(*this == rhs); }
++};
++
+ struct dl_msg_lc_info {
+   /// Values of LCID for DL-SCH. See TS 38.321, Table 6.2.1-1.
+   lcid_dl_sch_t lcid;
+   /// Number of bytes available to fill in this SDU for the specified logical channel. {0..65535}.
+   unsigned sched_bytes;
+   /// Holds payload of CE except UE Contention Resolution Identity.
+-  std::variant<ta_cmd_ce_payload, dummy_ce_payload> ce_payload;
++  std::variant<ta_cmd_ce_payload, dummy_ce_payload, slice_hint_ce_payload> ce_payload;
+ };
+ 
+ /// Information relative to the transport blocks scheduled for a given PDSCH.
+diff --git a/lib/du/du_high/du_manager/ran_resource_management/du_bearer_resource_manager.cpp b/lib/du/du_high/du_manager/ran_resource_management/du_bearer_resource_manager.cpp
+index 245b9785..a0c9871a 100644
+--- a/lib/du/du_high/du_manager/ran_resource_management/du_bearer_resource_manager.cpp
++++ b/lib/du/du_high/du_manager/ran_resource_management/du_bearer_resource_manager.cpp
+@@ -5,6 +5,8 @@
+ #include "du_bearer_resource_manager.h"
+ #include "ocudu/mac/config/mac_config_helpers.h"
+ #include "ocudu/rlc/rlc_srb_config_factory.h"
++#include "ocudu/scheduler/config/slice_tdm_env.h"
++#include <algorithm>
+ 
+ using namespace ocudu;
+ using namespace odu;
+@@ -193,6 +195,15 @@ std::vector<drb_id_t> du_bearer_resource_manager::setup_drbs(du_ue_resource_conf
+       new_drb.mac_cfg = make_gbr_drb_mac_lc_config(*drb_to_setup.qos_info.drb_qos.gbr_qos_info);
+     }
+     new_drb.mac_cfg.triggered_ul_grant = qos.triggered_ul_grant;
++    if (slice_tdm_enabled_in_env()) {
++      // Credit-TDM slicing: the scheduler attributes the UL buffer status to RAN slices per logical channel group, and
++      // the BSR of the UE is reported per group. Give each DRB its own group (1 for the first DRB LCID, 2 for the
++      // next, and so on, up to the highest group 7), so that the DRBs of different slices of one UE do not share one.
++      // Starting at 1 (LCG 0 = SRBs; TS 38.331 maxLCG-ID = 7) gives seven DRBs seven distinct groups; starting at 2 made
++      // the 6th and 7th DRB share group 7, and one LCG maps to one slice, so the 7th slice never got an UL grant (N = 7).
++      const unsigned drb_position = static_cast<unsigned>(lcid) - static_cast<unsigned>(LCID_MIN_DRB);
++      new_drb.mac_cfg.lcg_id      = uint_to_lcg_id(std::min(1U + drb_position, 7U));
++    }
+ 
+     // Update pdcp_sn_len in RLC config
+     auto& rlc_cfg = new_drb.rlc_cfg;
+diff --git a/lib/mac/mac_dl/dl_sch_pdu_assembler.cpp b/lib/mac/mac_dl/dl_sch_pdu_assembler.cpp
+index 48fb4a71..c913d917 100644
+--- a/lib/mac/mac_dl/dl_sch_pdu_assembler.cpp
++++ b/lib/mac/mac_dl/dl_sch_pdu_assembler.cpp
+@@ -161,6 +161,21 @@ void dl_sch_pdu::add_tag_cmd(const ta_cmd_ce_payload& ce_payload)
+   pdu[byte_offset++] = (ce_payload.tag_id.value() & 0xc0U) | (ce_payload.ta_cmd & 0x3fU);
+ }
+ 
++void dl_sch_pdu::add_slice_hint(const slice_hint_ce_payload& ce_payload)
++{
++  const lcid_dl_sch_t lcid        = lcid_dl_sch_t::SLICE_HINT;
++  const unsigned      header_len  = 1;
++  const unsigned      payload_len = lcid.sizeof_ce();
++
++  // Encode header and payload. The CE has a fixed size, so the subheader has no F and L fields.
++  encode_subheader(false, lcid_dl_sch_t::SLICE_HINT, header_len, payload_len);
++
++  // Encode the slice identifier, the target LCID and the slice weight.
++  pdu[byte_offset++] = ce_payload.slice_id;
++  pdu[byte_offset++] = ce_payload.target_lcid;
++  pdu[byte_offset++] = ce_payload.weight;
++}
++
+ void dl_sch_pdu::add_padding(unsigned len)
+ {
+   // 1 Byte R/LCID MAC subheader.
+@@ -252,6 +267,19 @@ public:
+                    ce_payload.ta_cmd);
+   }
+ 
++  void add_slice_hint(const slice_hint_ce_payload& ce_payload)
++  {
++    if (not enabled) {
++      return;
++    }
++    fmt::format_to(std::back_inserter(fmtbuf),
++                   "{}SLICE_HINT: slice_id={}, lcid={}, weight={}",
++                   separator(),
++                   ce_payload.slice_id,
++                   ce_payload.target_lcid,
++                   ce_payload.weight);
++  }
++
+   void log()
+   {
+     if (not enabled) {
+@@ -455,6 +483,14 @@ void dl_sch_pdu_assembler::assemble_ce(dl_sch_pdu&           ue_pdu,
+       ue_pdu.add_tag_cmd(ce_payload);
+       pdu_logger.add_ta_cmd(ce_payload);
+     } break;
++    case lcid_dl_sch_t::SLICE_HINT: {
++      ocudu_assert(std::holds_alternative<slice_hint_ce_payload>(subpdu.ce_payload) == true,
++                   "Invalid MAC CE payload for lcid={}",
++                   subpdu.lcid.value());
++      const auto ce_payload = std::get<slice_hint_ce_payload>(subpdu.ce_payload);
++      ue_pdu.add_slice_hint(ce_payload);
++      pdu_logger.add_slice_hint(ce_payload);
++    } break;
+     default:
+       report_fatal_error("Invalid MAC CE lcid={}", subpdu.lcid);
+   }
+diff --git a/lib/mac/mac_dl/dl_sch_pdu_assembler.h b/lib/mac/mac_dl/dl_sch_pdu_assembler.h
+index e4dc3acf..cd10e941 100644
+--- a/lib/mac/mac_dl/dl_sch_pdu_assembler.h
++++ b/lib/mac/mac_dl/dl_sch_pdu_assembler.h
+@@ -14,6 +14,7 @@ namespace ocudu {
+ class byte_buffer_chain;
+ class cell_dl_harq_buffer_pool;
+ struct ta_cmd_ce_payload;
++struct slice_hint_ce_payload;
+ struct dl_msg_tb_info;
+ struct dl_msg_lc_info;
+ 
+@@ -62,6 +63,10 @@ public:
+   /// Adds a Timing Advance Command CE as a subPDU.
+   void add_tag_cmd(const ta_cmd_ce_payload& ce_payload);
+ 
++  /// \brief Adds a slice hint CE as a subPDU: a one-octet R/R/LCID subheader (LCID 0x2E, no length field) followed by
++  /// the three octets slice id, target LCID and weight.
++  void add_slice_hint(const slice_hint_ce_payload& ce_payload);
++
+   /// Adds a padding CE as a subPDU.
+   void add_padding(unsigned len);
+ 
+diff --git a/lib/phy/cuda/src/nr_constants.cu b/lib/phy/cuda/src/nr_constants.cu
+index 12c00bfa..db0f83dd 100644
+--- a/lib/phy/cuda/src/nr_constants.cu
++++ b/lib/phy/cuda/src/nr_constants.cu
+@@ -342,8 +342,10 @@ nr_ldpc_status_t nr_tb_init_config(nr_tb_config_t* tb_cfg, int tbs, float rate)
+         tb_cfg->cb_crc_bits = NR_CB_CRC24B_BITS;
+         int B_prime = B + 24;  // Add segment-level CRC
+ 
+-        // Number of code blocks
+-        tb_cfg->num_code_blocks = (B_prime + K_cb_max - 1 - 24) / (K_cb_max - 24);
++        // Number of code blocks, C = ceil(B / (K_cb - L)) (TS 38.212 5.2.2). Computed from B_prime (= B + 24) it counted one
++        // block too many whenever B is a multiple of K_cb - 24, i.e. every multi-block TBS without filler bits (8424 C - 24 for
++        // BG1): TBS 75792 gave C 10, K' 7606, F 138 instead of C 9, K' 8448, F 0.
++        tb_cfg->num_code_blocks = (B + (K_cb_max - 24) - 1) / (K_cb_max - 24);
+ 
+         // Per-CB size
+         int total_cb_bits = B_prime + (tb_cfg->num_code_blocks - 1) * 24;
+diff --git a/lib/phy/cuda/src/transport_block.cu b/lib/phy/cuda/src/transport_block.cu
+index cff517b8..6fabde1e 100644
+--- a/lib/phy/cuda/src/transport_block.cu
++++ b/lib/phy/cuda/src/transport_block.cu
+@@ -1511,7 +1511,9 @@ nr_ldpc_status_t tb_encoder_configure(tb_encoder_handle_t handle,
+ 
+             int Kb_full = (ldpc_cfg->base_graph == 1) ? NR_LDPC_BG1_INFO_NODES : NR_LDPC_BG2_INFO_NODES;
+             int K_prime = Kb_full * new_Z;
+-            ldpc_cfg->num_filler_bits = (cfg->nof_filler_bits > 0) ? cfg->nof_filler_bits : ldpc_cfg->num_filler_bits;
++            // The CPU segmenter provides Z and F together: with Z provided, F = 0 is a value (a TBS without filler bits), not
++            // "compute internally". Read as unset, the internal F of nr_tb_init_config stayed in force for exactly those TBs.
++            ldpc_cfg->num_filler_bits = (cfg->lifting_size > 0 || cfg->nof_filler_bits > 0) ? cfg->nof_filler_bits : ldpc_cfg->num_filler_bits;
+             ldpc_cfg->num_info_bits = K_prime - ldpc_cfg->num_filler_bits;
+             handle->tb_cfg.cb_size_bits = ldpc_cfg->num_info_bits;
+             handle->tb_cfg.filler_bits = ldpc_cfg->num_filler_bits;
+@@ -3405,7 +3407,8 @@ nr_ldpc_status_t tb_batch_encoder_configure(tb_batch_encoder_handle_t handle,
+ 
+         int Kb_full = (ldpc_cfg->base_graph == 1) ? NR_LDPC_BG1_INFO_NODES : NR_LDPC_BG2_INFO_NODES;
+         int K_prime = Kb_full * new_Z;
+-        if (cfg->tb_cfg.nof_filler_bits > 0) {
++        // As in tb_encoder_configure: with Z provided, F = 0 from the CPU segmenter is a value, not "compute internally".
++        if (cfg->tb_cfg.lifting_size > 0 || cfg->tb_cfg.nof_filler_bits > 0) {
+             ldpc_cfg->num_filler_bits = cfg->tb_cfg.nof_filler_bits;
+         }
+         ldpc_cfg->num_info_bits = K_prime - ldpc_cfg->num_filler_bits;
+diff --git a/lib/phy/upper/upper_phy_factories.cpp b/lib/phy/upper/upper_phy_factories.cpp
+index bf90d690..767d9632 100644
+--- a/lib/phy/upper/upper_phy_factories.cpp
++++ b/lib/phy/upper/upper_phy_factories.cpp
+@@ -897,7 +897,23 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
+     decoder_config.executor                           = dependencies.executors.pusch_decoder_executor.executor;
+     decoder_config.nof_prb                            = config.ul_bw_rb;
+     decoder_config.nof_layers                         = config.pusch_max_nof_layers;
+-    decoder_config.nof_resident_acceleration_decoders = nof_regular_pusch_processors;
++    // Discrete-GPU fit (2026-09-01, RTX A2000 12 GB): the resident decoder pool is sized to the PUSCH processor
++    // pool (MAX_PUSCH_PDUS_PER_SLOT = 16 in asynchronous decoding) and every resident decoder preallocates
++    // worst-case (273 PRB, 8 layers) device buffers, ~670 MB each -> ~10.7 GB at start-up, which exhausted the
++    // 12 GB card (PUSCH E2E handles and PDSCH encoders then failed with ALLOC_FAILED). Optional cap:
++    // OCUDU_PUSCH_RESIDENT_DECODER_POOL=N; on exhaustion the decoder logs a warning and falls back to CPU decode.
++    unsigned nof_resident_decoders = nof_regular_pusch_processors;
++    if (const char* cap_str = std::getenv("OCUDU_PUSCH_RESIDENT_DECODER_POOL")) {
++      unsigned cap = static_cast<unsigned>(std::strtoul(cap_str, nullptr, 10));
++      if ((cap > 0) && (cap < nof_resident_decoders)) {
++        ocudulog::fetch_basic_logger("PHY").info(
++            "Capping resident PUSCH decoder pool {} -> {} (OCUDU_PUSCH_RESIDENT_DECODER_POOL).",
++            nof_resident_decoders,
++            cap);
++        nof_resident_decoders = cap;
++      }
++    }
++    decoder_config.nof_resident_acceleration_decoders = nof_resident_decoders;
+     // Enable resident accelerated decoding for the resident PUSCH route. The processor gates runtime use to layer
+     // counts with validated FP16 demodulator support.
+     decoder_config.enable_resident_acceleration_decoder = use_pusch_acceleration;
+diff --git a/lib/ran/band_helper.cpp b/lib/ran/band_helper.cpp
+index 812b4b62..6a83792c 100644
+--- a/lib/ran/band_helper.cpp
++++ b/lib/ran/band_helper.cpp
+@@ -1028,8 +1028,15 @@ arfcn_t ocudu::band_helper::freq_to_nr_arfcn(double freq)
+ 
+ bool ocudu::band_helper::is_band_for_shared_spectrum(nr_band band)
+ {
++  // INTEROP PATCH (local rig, 2026-09-01): n46 removed from the shared-spectrum set.
++  // This predicate is used only to select the CORESET#0 table (TS 38.213 Table 13-4A, Rel-17
++  // shared-spectrum) in get_max_coreset0_index() and pdcch_type0_css_coreset_get(). OAI
++  // (our v2.1 UE lineage and upstream develop through 2026) implements only Table 13-4 for
++  // n46, so the same MIB pdcch-ConfigSIB1 index yields a different CORESET#0 on each side
++  // (idx 7: 48 RB x 2 symb, offset 3 vs 24 RB x 3 symb, offset 2) and the UE never decodes
++  // the SIB1 DCI. Revert (re-add n46) for Rel-17 NR-U UEs.
+   // As per TS 38.104, Table 5.2-1, only bands where Note 3 or Note 4 apply.
+-  return band == nr_band::n46 or band == nr_band::n96 or band == nr_band::n102;
++  return band == nr_band::n96 or band == nr_band::n102;
+ }
+ 
+ bool ocudu::band_helper::is_band_40mhz_min_ch_bw_equivalent(nr_band band)
+diff --git a/lib/scheduler/CMakeLists.txt b/lib/scheduler/CMakeLists.txt
+index eba9167f..6b40557e 100644
+--- a/lib/scheduler/CMakeLists.txt
++++ b/lib/scheduler/CMakeLists.txt
+@@ -25,6 +25,8 @@ set(SOURCES
+         uci_scheduling/uci_indication_selector.cpp
+         slicing/inter_slice_scheduler.cpp
+         slicing/ran_slice_instance.cpp
++        slicing/slice_tdm.cpp
++        slicing/slice_tdm_scheduler.cpp
+         slicing/slice_ue_repository.cpp
+         srs/srs_scheduler_impl.cpp
+         cell_scheduler.cpp
+diff --git a/lib/scheduler/cell/cell_harq_manager.cpp b/lib/scheduler/cell/cell_harq_manager.cpp
+index bfba728b..15056455 100644
+--- a/lib/scheduler/cell/cell_harq_manager.cpp
++++ b/lib/scheduler/cell/cell_harq_manager.cpp
+@@ -1189,6 +1189,19 @@ std::optional<ul_harq_process_handle> unique_ue_harq_entity::find_ul_harq_waitin
+   return std::nullopt;
+ }
+ 
++units::bytes unique_ue_harq_entity::ul_bytes_waiting_ack(ran_slice_id_t slice_id) const
++{
++  units::bytes harq_bytes{0};
++  for (unsigned i = 0, e = nof_ul_harqs(); i != e; ++i) {
++    const auto& h = get_ul_ue().harqs[i];
++    if (h.status != harq_utils::harq_state_t::empty and h.mode == harq_mode_t::normal and
++        h.prev_tx_params.slice_id == slice_id) {
++      harq_bytes += h.prev_tx_params.tbs;
++    }
++  }
++  return harq_bytes;
++}
++
+ units::bytes unique_ue_harq_entity::total_ul_bytes_waiting_ack() const
+ {
+   units::bytes ntn_mode_b_ul_bytes{0};
+diff --git a/lib/scheduler/cell/cell_harq_manager.h b/lib/scheduler/cell/cell_harq_manager.h
+index c83d258a..05f2b5a5 100644
+--- a/lib/scheduler/cell/cell_harq_manager.h
++++ b/lib/scheduler/cell/cell_harq_manager.h
+@@ -627,6 +627,9 @@ public:
+   /// Determines the sum of the number of bytes that are in active UL HARQ processes.
+   units::bytes total_ul_bytes_waiting_ack() const;
+ 
++  /// Determines the sum of the number of bytes that are in active UL HARQ processes that were allocated for a RAN slice.
++  units::bytes ul_bytes_waiting_ack(ran_slice_id_t slice_id) const;
++
+ private:
+   dl_harq_ent_impl&       get_dl_ue() { return cell_harq_mgr->dl.ues[ue_index]; }
+   const dl_harq_ent_impl& get_dl_ue() const { return cell_harq_mgr->dl.ues[ue_index]; }
+diff --git a/lib/scheduler/slicing/inter_slice_scheduler.cpp b/lib/scheduler/slicing/inter_slice_scheduler.cpp
+index 403b3c42..5afd5bae 100644
+--- a/lib/scheduler/slicing/inter_slice_scheduler.cpp
++++ b/lib/scheduler/slicing/inter_slice_scheduler.cpp
+@@ -44,6 +44,8 @@ inter_slice_scheduler::inter_slice_scheduler(const cell_configuration& cell_cfg_
+   // NOTE: RAN slice IDs 0 and 1 are reserved for default SRB and default DRB slice respectively.
+   ran_slice_id_t id_count{2};
+   // Configured RRM policy members.
++  const bool                                      tdm_enabled = cell_cfg.expert_cfg.ue.slice_tdm.enabled;
++  std::vector<slice_tdm_scheduler::slice_context> tdm_slices;
+   for (const slice_rrm_policy_config& rrm : cell_cfg.rrm_policy_members) {
+     auto rrm_adjusted = rrm;
+     // Adjust maximum PRBs per slice based on the number of PRBs in a cell.
+@@ -51,11 +53,26 @@ inter_slice_scheduler::inter_slice_scheduler(const cell_configuration& cell_cfg_
+                              std::min(rrm_adjusted.rbs.min(), cell_max_rbs),
+                              std::min(rrm_adjusted.rbs.max(), cell_max_rbs)};
+     rrm_adjusted.priority = std::min(rrm.priority, slice_rrm_policy_config::max_priority);
++    if (tdm_enabled) {
++      // Credit-TDM slicing: the slice that owns a slot gets the whole carrier, so the RB limits of the policy do not
++      // apply and only the weight of the slice matters. If no weight was provided, derive it from the maximum RBs.
++      const unsigned weight = rrm.tdm_weight != 0 ? rrm.tdm_weight : (rrm_adjusted.rbs.max() * 100) / cell_max_rbs;
++      tdm_slices.push_back(slice_tdm_scheduler::slice_context{id_count, slice_tdm::to_weight(weight), nullptr});
++      rrm_adjusted.rbs = {0, 0, cell_max_rbs};
++    }
+     // Create custom RAN slice based on the RRM policy.
+     slices.emplace_back(
+         id_count, cell_cfg, rrm_adjusted, create_scheduler_strategy(rrm.policy_sched_cfg, cell_cfg), ues);
+     ++id_count;
+   }
++
++  if (tdm_enabled) {
++    // The slice instances are not moved after this point, as the capacity of the vector was reserved above.
++    for (auto& tdm_slice : tdm_slices) {
++      tdm_slice.ues = &slices[tdm_slice.id.value()].inst.get_ues();
++    }
++    tdm = std::make_unique<slice_tdm_scheduler>(cell_cfg, ues, std::move(tdm_slices));
++  }
+ }
+ 
+ void inter_slice_scheduler::slot_indication(slot_point slot_tx, const cell_resource_allocator& res_grid)
+@@ -72,6 +89,11 @@ void inter_slice_scheduler::slot_indication(slot_point slot_tx, const cell_resou
+     }
+   }
+ 
++  // Update the credit-TDM context and send the slice hints that are due.
++  if (tdm != nullptr) {
++    tdm->slot_indication(slot_tx);
++  }
++
+   // Clear the priority queues.
+   dl_prio_queue.clear();
+   ul_prio_queue.clear();
+@@ -190,6 +212,9 @@ void inter_slice_scheduler::add_ue(du_ue_index_t ue_idx)
+ 
+   // Add UE and new bearers.
+   add_impl(*u);
++  if (tdm != nullptr) {
++    tdm->handle_ue_slices_changed();
++  }
+ }
+ 
+ void inter_slice_scheduler::reconf_ue(du_ue_index_t ue_idx)
+@@ -210,6 +235,9 @@ void inter_slice_scheduler::rem_ue(du_ue_index_t ue_idx)
+     }
+     slice.inst.get_ues().rem_ue(ue_idx);
+   }
++  if (tdm != nullptr) {
++    tdm->handle_ue_slices_changed();
++  }
+ }
+ 
+ void inter_slice_scheduler::config_applied(du_ue_index_t ue_idx)
+@@ -222,6 +250,9 @@ void inter_slice_scheduler::config_applied(du_ue_index_t ue_idx)
+ 
+   // Add UE to slices.
+   add_impl(*u);
++  if (tdm != nullptr) {
++    tdm->handle_ue_slices_changed();
++  }
+ }
+ 
+ void inter_slice_scheduler::add_impl(ue& u)
+@@ -337,7 +368,7 @@ inter_slice_scheduler::get_next_candidate()
+     }
+ 
+     // Return the candidate.
+-    return candidate_type{chosen_slice.inst, pxsch_slot, max_rbs_candidate};
++    return candidate_type{chosen_slice.inst, pxsch_slot, max_rbs_candidate, tdm.get()};
+   }
+   return std::nullopt;
+ }
+diff --git a/lib/scheduler/slicing/inter_slice_scheduler.h b/lib/scheduler/slicing/inter_slice_scheduler.h
+index e69f65f3..59451d90 100644
+--- a/lib/scheduler/slicing/inter_slice_scheduler.h
++++ b/lib/scheduler/slicing/inter_slice_scheduler.h
+@@ -7,6 +7,7 @@
+ #include "../policy/scheduler_policy.h"
+ #include "ran_slice_candidate.h"
+ #include "ran_slice_instance.h"
++#include "slice_tdm_scheduler.h"
+ 
+ namespace ocudu {
+ 
+@@ -140,6 +141,9 @@ private:
+   // Queue of slice candidates sorted by priority.
+   slice_prio_queue dl_prio_queue;
+   slice_prio_queue ul_prio_queue;
++
++  // Credit-TDM slicing context. Null unless the mode is enabled in the expert configuration.
++  std::unique_ptr<slice_tdm_scheduler> tdm;
+ };
+ 
+ } // namespace ocudu
+diff --git a/lib/scheduler/slicing/ran_slice_candidate.h b/lib/scheduler/slicing/ran_slice_candidate.h
+index 14f4874b..41149a6c 100644
+--- a/lib/scheduler/slicing/ran_slice_candidate.h
++++ b/lib/scheduler/slicing/ran_slice_candidate.h
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include "ran_slice_instance.h"
++#include "slice_tdm_scheduler.h"
+ #include "ocudu/ran/slot_point.h"
+ 
+ namespace ocudu {
+@@ -15,8 +16,11 @@ template <bool IsDl>
+ class common_ran_slice_candidate
+ {
+ public:
+-  common_ran_slice_candidate(ran_slice_instance& instance_, slot_point slot_tx_, unsigned max_rbs_ = 0) :
+-    inst(&instance_), max_rbs(max_rbs_ == 0 ? inst->cfg.rbs.max() : max_rbs_), slot_tx(slot_tx_)
++  common_ran_slice_candidate(ran_slice_instance&    instance_,
++                             slot_point             slot_tx_,
++                             unsigned               max_rbs_ = 0,
++                             slice_tdm_scheduler*   tdm_     = nullptr) :
++    inst(&instance_), max_rbs(max_rbs_ == 0 ? inst->cfg.rbs.max() : max_rbs_), slot_tx(slot_tx_), tdm(tdm_)
+   {
+   }
+ 
+@@ -60,6 +64,21 @@ public:
+   /// Returns slot at which PUSCH/PDSCH needs to be scheduled for this slice candidate.
+   slot_point get_slot_tx() const { return slot_tx; }
+ 
++  /// \brief Whether a UE of this slice may start a new PDSCH/PUSCH in the slot of this candidate. Always true unless the
++  /// credit-TDM slicing mode is enabled, where only the slice that owns the slot may start new transmissions.
++  /// \remark HARQ retransmissions are not subject to this check.
++  bool newtx_allowed(const slice_ue& u) const
++  {
++    if (tdm == nullptr) {
++      return true;
++    }
++    if constexpr (IsDl) {
++      return tdm->dl_newtx_allowed(u, slot_tx);
++    } else {
++      return tdm->ul_newtx_allowed(u, slot_tx);
++    }
++  }
++
+ protected:
+   ran_slice_instance* inst    = nullptr;
+   unsigned            max_rbs = 0;
+@@ -67,6 +86,8 @@ protected:
+   unsigned rb_count = 0;
+   /// Slot at which PUSCH/PDSCH needs to be scheduled for this slice candidate.
+   slot_point slot_tx;
++  /// Credit-TDM slicing context of the cell. Null if the mode is disabled.
++  slice_tdm_scheduler* tdm = nullptr;
+ };
+ 
+ } // namespace detail
+diff --git a/lib/scheduler/slicing/slice_tdm.cpp b/lib/scheduler/slicing/slice_tdm.cpp
+new file mode 100644
+index 00000000..8a633427
+--- /dev/null
++++ b/lib/scheduler/slicing/slice_tdm.cpp
+@@ -0,0 +1,101 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "slice_tdm.h"
++#include <algorithm>
++
++using namespace ocudu;
++
++unsigned slice_tdm::gcd(unsigned a, unsigned b)
++{
++  while (b != 0) {
++    const unsigned t = a % b;
++    a                = b;
++    b                = t;
++  }
++  return a > 0 ? a : 1;
++}
++
++uint8_t slice_tdm::to_weight(unsigned ratio)
++{
++  return static_cast<uint8_t>(ratio < 1 ? 1 : (ratio > 255 ? 255 : ratio));
++}
++
++int slice_tdm::slot_owner_index(unsigned           sfn,
++                                unsigned           slot_index,
++                                span<const uint8_t> capable_slots,
++                                span<const uint8_t> weights)
++{
++  const unsigned num = weights.size();
++  if (num < 1 or capable_slots.empty()) {
++    return -1;
++  }
++
++  // Rank of the slot among the capable slots of the frame.
++  int      rank = -1;
++  unsigned k    = 0;
++  for (unsigned s = 0, e = capable_slots.size(); s != e; ++s) {
++    if (capable_slots[s] == 0) {
++      continue;
++    }
++    if (s == slot_index) {
++      rank = static_cast<int>(k);
++    }
++    ++k;
++  }
++  if (rank < 0 or k == 0) {
++    return -1;
++  }
++
++  // Weights reduced by their greatest common divisor.
++  const unsigned used = std::min(num, max_nof_slices);
++  unsigned       w[max_nof_slices];
++  unsigned       g = 0;
++  for (unsigned i = 0; i != used; ++i) {
++    w[i] = weights[i] > 0 ? weights[i] : 1U;
++    g    = gcd(g > 0 ? g : w[i], w[i]);
++  }
++  unsigned sumw = 0;
++  for (unsigned i = 0; i != used; ++i) {
++    w[i] /= g;
++    sumw += w[i];
++  }
++  if (sumw == 0) {
++    return -1;
++  }
++
++  // Position inside the cycle of reduced weights. The arithmetic is done on 32-bit unsigned integers, as in the
++  // reference implementation, so that the wrap of the SFN is reproduced as well.
++  const uint32_t pos = (static_cast<uint32_t>(sfn) * static_cast<uint32_t>(k) + static_cast<uint32_t>(rank)) %
++                       static_cast<uint32_t>(sumw);
++  int cum = 0;
++  for (unsigned i = 0; i != used; ++i) {
++    cum += static_cast<int>(w[i]);
++    if (static_cast<int>(pos) < cum) {
++      return static_cast<int>(i);
++    }
++  }
++  return static_cast<int>(num) - 1;
++}
++
++std::vector<uint8_t> slice_tdm::make_frame_slot_table(const std::optional<tdd_ul_dl_config_common>& tdd_cfg,
++                                                      subcarrier_spacing                           cell_scs,
++                                                      bool                                         uplink)
++{
++  const unsigned       cell_mu  = to_numerology_value(cell_scs);
++  const unsigned       nof_slots = 10U << cell_mu;
++  std::vector<uint8_t> table(nof_slots, 1);
++  if (not tdd_cfg.has_value()) {
++    // FDD: every slot carries both directions.
++    return table;
++  }
++
++  const unsigned ref_mu = to_numerology_value(tdd_cfg->ref_scs);
++  for (unsigned s = 0; s != nof_slots; ++s) {
++    // Slot index in the numerology of the TDD pattern.
++    const unsigned ref_idx = cell_mu >= ref_mu ? (s >> (cell_mu - ref_mu)) : (s << (ref_mu - cell_mu));
++    table[s] = uplink ? has_active_tdd_ul_symbols(*tdd_cfg, ref_idx) : has_active_tdd_dl_symbols(*tdd_cfg, ref_idx);
++  }
++  return table;
++}
+diff --git a/lib/scheduler/slicing/slice_tdm.h b/lib/scheduler/slicing/slice_tdm.h
+new file mode 100644
+index 00000000..6f1287bd
+--- /dev/null
++++ b/lib/scheduler/slicing/slice_tdm.h
+@@ -0,0 +1,60 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#pragma once
++
++#include "ocudu/adt/span.h"
++#include "ocudu/ran/subcarrier_spacing.h"
++#include "ocudu/ran/tdd/tdd_ul_dl_config.h"
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++namespace ocudu {
++namespace slice_tdm {
++
++/// \file
++/// Helpers of the credit-TDM network slicing mode.
++///
++/// In this mode time is shared between RAN slices: in every slot exactly one slice owns the carrier, in proportion to
++/// per-slice weights. The slot-to-slice mapping is a pure function of the system frame number, the slot index, the
++/// TDD pattern and the weights, so a UE that runs the same function over the weights announced by the network (see the
++/// slice hint MAC CE) agrees with the scheduler on the owner of every uplink slot without any per-slot signalling.
++
++/// Maximum number of slices that take part in one slot ownership map.
++constexpr unsigned max_nof_slices = 8;
++
++/// Greatest common divisor. Returns 1 when the result would be 0, as in the reference implementation.
++unsigned gcd(unsigned a, unsigned b);
++
++/// Clamps a policy ratio to the range of a slice weight, {1,...,255}.
++uint8_t to_weight(unsigned ratio);
++
++/// \brief Index of the slice that owns a slot.
++///
++/// The slots of one radio frame for which \c capable_slots is set (the slots with at least one UL symbol for the
++/// uplink, or at least one DL symbol for the downlink) are ranked inside the frame, which keeps the shares fair for any
++/// TDD pattern (a plain slot%N skews when the capable slots sit at fixed indices). The weights are divided by their
++/// greatest common divisor, so that bursts stay short (60/30/10 becomes 6/3/1), and each slice owns that many
++/// consecutive turns of the capable slots, in the order of \c weights, in a cycle that advances by the number of
++/// capable slots per frame at every frame: position = (sfn * nof_capable_slots + rank) % sum(reduced weights).
++///
++/// \param[in] sfn System frame number of the slot.
++/// \param[in] slot_index Index of the slot in the radio frame.
++/// \param[in] capable_slots One entry per slot of a radio frame, non-zero if the slot can carry the direction.
++/// \param[in] weights Weights of the slices, ordered by slice identifier. Zero is read as 1.
++/// \return Index into \c weights, or -1 if the slot is not capable, \c weights is empty or the table is empty.
++/// \remark This is a bit-exact port of the reference implementation that the UE also runs. Only the first
++/// \c max_nof_slices weights are considered.
++int slot_owner_index(unsigned sfn, unsigned slot_index, span<const uint8_t> capable_slots, span<const uint8_t> weights);
++
++/// \brief Builds the table of slots of a radio frame that have at least one DL or UL symbol.
++/// \param[in] tdd_cfg TDD pattern of the cell. Empty for an FDD cell, where every slot is capable.
++/// \param[in] cell_scs Subcarrier spacing of the cell, which defines the number of slots per frame.
++/// \param[in] uplink Whether the table is for the uplink (UL symbols) or for the downlink (DL symbols).
++std::vector<uint8_t>
++make_frame_slot_table(const std::optional<tdd_ul_dl_config_common>& tdd_cfg, subcarrier_spacing cell_scs, bool uplink);
++
++} // namespace slice_tdm
++} // namespace ocudu
+diff --git a/lib/scheduler/slicing/slice_tdm_scheduler.cpp b/lib/scheduler/slicing/slice_tdm_scheduler.cpp
+new file mode 100644
+index 00000000..b831bc86
+--- /dev/null
++++ b/lib/scheduler/slicing/slice_tdm_scheduler.cpp
+@@ -0,0 +1,275 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "slice_tdm_scheduler.h"
++#include "ocudu/ocudulog/ocudulog.h"
++#include <algorithm>
++#include <limits>
++
++using namespace ocudu;
++
++/// LCID value of the slice hint CE that tells the UE that the slice has no data bearer.
++static constexpr uint8_t NO_TARGET_LCID = 0xFF;
++
++slice_tdm_scheduler::slice_tdm_scheduler(const cell_configuration& cell_cfg_,
++                                         ue_repository&            ues_,
++                                         std::vector<slice_context> slices_) :
++  cell_cfg(cell_cfg_),
++  ues(ues_),
++  logger(ocudulog::fetch_basic_logger("SCHED")),
++  slices(std::move(slices_)),
++  dl_capable_slots(slice_tdm::make_frame_slot_table(cell_cfg_.params.tdd_cfg, cell_cfg_.scs_common(), false)),
++  ul_capable_slots(slice_tdm::make_frame_slot_table(cell_cfg_.params.tdd_cfg, cell_cfg_.scs_common(), true)),
++  ul_work_conserving(cell_cfg_.expert_cfg.ue.slice_tdm.ul_work_conserving),
++  dl_fixed_credit_debit(cell_cfg_.expert_cfg.ue.slice_tdm.dl_fixed_credit_debit),
++  hint_period_slots(std::max<unsigned>(
++      1U,
++      static_cast<unsigned>(cell_cfg_.expert_cfg.ue.slice_tdm.hint_period.count()) *
++          get_nof_slots_per_subframe(cell_cfg_.scs_common()))),
++  ue_states(MAX_NOF_DU_UES)
++{
++  ocudu_assert(std::is_sorted(slices.begin(),
++                              slices.end(),
++                              [](const slice_context& a, const slice_context& b) { return a.id < b.id; }),
++               "The slices of the credit-TDM mode must be ordered by identifier");
++  logger.info("Credit-TDM slicing enabled: {} slices, hint period {} slots, UL {}, DL credit debit {}",
++              slices.size(),
++              hint_period_slots,
++              ul_work_conserving ? "work-conserving" : "owner-or-nothing",
++              dl_fixed_credit_debit ? "fixed 100" : "sum of the earned weights");
++}
++
++void slice_tdm_scheduler::rebuild_membership()
++{
++  membership_dirty = false;
++
++  // Collect the slices of each UE. The slices are visited in increasing identifier order, so the list of each UE is
++  // ordered by identifier, as the UE orders them too.
++  std::vector<std::pair<du_ue_index_t, slice_entry>> memberships;
++  for (const slice_context& sl : slices) {
++    for (const slice_ue& su : *sl.ues) {
++      memberships.emplace_back(su.ue_index(), slice_entry{sl.id, sl.weight});
++    }
++  }
++
++  // Forget the UEs that are not tracked anymore, keep the state of the ones that remain.
++  std::vector<du_ue_index_t> new_tracked;
++  for (const auto& m : memberships) {
++    if (new_tracked.empty() or new_tracked.back() != m.first) {
++      if (std::find(new_tracked.begin(), new_tracked.end(), m.first) == new_tracked.end()) {
++        new_tracked.push_back(m.first);
++      }
++    }
++  }
++  for (du_ue_index_t idx : tracked_ues) {
++    if (std::find(new_tracked.begin(), new_tracked.end(), idx) == new_tracked.end()) {
++      ue_states[static_cast<unsigned>(idx)] = ue_state{};
++    }
++  }
++  tracked_ues = std::move(new_tracked);
++
++  for (du_ue_index_t idx : tracked_ues) {
++    ue_state& st = ue_states[static_cast<unsigned>(idx)];
++
++    static_vector<slice_entry, slice_tdm::max_nof_slices> new_slices;
++    for (const auto& m : memberships) {
++      if (m.first == idx and not new_slices.full()) {
++        new_slices.push_back(m.second);
++      }
++    }
++
++    bool same = new_slices.size() == st.slices.size();
++    for (unsigned i = 0; same and i != new_slices.size(); ++i) {
++      same = new_slices[i].id == st.slices[i].id and new_slices[i].weight == st.slices[i].weight;
++    }
++    if (same) {
++      continue;
++    }
++
++    // The set of slices of the UE changed: restart its credits and send its hints right away.
++    st.slices = new_slices;
++    st.weights.fill(0);
++    st.dl_credits.fill(0);
++    for (unsigned i = 0; i != st.slices.size(); ++i) {
++      st.weights[i] = st.slices[i].weight;
++    }
++    st.dl_owner_slot.clear();
++    st.dl_owner_idx = -1;
++    st.next_hint_slot.clear();
++  }
++
++  // Cell-wide map of the distinct slices held by single-slice UEs.
++  ns_slices.clear();
++  ns_weights.fill(0);
++  for (du_ue_index_t idx : tracked_ues) {
++    const ue_state& st = ue_states[static_cast<unsigned>(idx)];
++    if (st.slices.size() != 1) {
++      continue;
++    }
++    const slice_entry& entry = st.slices.front();
++    auto               it    = std::find_if(
++        ns_slices.begin(), ns_slices.end(), [&entry](const slice_entry& e) { return e.id == entry.id; });
++    if (it == ns_slices.end() and not ns_slices.full()) {
++      ns_slices.push_back(entry);
++    }
++  }
++  std::sort(ns_slices.begin(), ns_slices.end(), [](const slice_entry& a, const slice_entry& b) { return a.id < b.id; });
++  for (unsigned i = 0; i != ns_slices.size(); ++i) {
++    ns_weights[i] = ns_slices[i].weight;
++  }
++}
++
++void slice_tdm_scheduler::slot_indication(slot_point slot_tx)
++{
++  if (membership_dirty) {
++    rebuild_membership();
++  }
++
++  // Send the slice hints of the UEs with two or more slices when they are due.
++  for (du_ue_index_t idx : tracked_ues) {
++    ue_state& st = ue_states[static_cast<unsigned>(idx)];
++    if (st.slices.size() < 2) {
++      continue;
++    }
++    if (st.next_hint_slot.valid() and slot_tx < st.next_hint_slot) {
++      continue;
++    }
++    send_hints(idx, st);
++    st.next_hint_slot = slot_tx + hint_period_slots;
++  }
++}
++
++void slice_tdm_scheduler::send_hints(du_ue_index_t ue_index, const ue_state& st)
++{
++  if (not ues.contains(ue_index)) {
++    return;
++  }
++  ue_logical_channel_repository& lch = ues[ue_index].logical_channels();
++
++  for (const slice_entry& sl : st.slices) {
++    // The slice data bearer announced to the UE is the lowest data LCID of the slice.
++    uint8_t target_lcid = NO_TARGET_LCID;
++    for (logical_channel_config_ptr lc_cfg : lch.cfg()) {
++      if (lc_cfg->lcid < LCID_MIN_DRB or not(lch.get_slice_id(lc_cfg->lcid) == sl.id)) {
++        continue;
++      }
++      target_lcid = std::min(target_lcid, static_cast<uint8_t>(lc_cfg->lcid));
++    }
++    lch.handle_mac_ce_indication({.ce_lcid    = lcid_dl_sch_t::SLICE_HINT,
++                                  .ce_payload = slice_hint_ce_payload{to_hint_slice_id(sl.id), target_lcid, sl.weight}});
++  }
++}
++
++int slice_tdm_scheduler::ss_dl_owner(du_ue_index_t ue_index, ue_state& st, slot_point pdsch_slot)
++{
++  if (st.dl_owner_slot == pdsch_slot) {
++    return st.dl_owner_idx;
++  }
++  st.dl_owner_slot = pdsch_slot;
++
++  // Credit round robin among the slices of the UE that have pending DL data: each of them earns its weight, the one
++  // with most credit (the first one in case of a tie) owns the slot and pays. The debit is the sum of the weights that
++  // were earned (a proportional split among the active slices that keeps the credits bounded), or a fixed 100 as in the
++  // reference gNB, which gives the same result while all slices are active and the weights add up to 100.
++  const ue_logical_channel_repository& lch = ues[ue_index].logical_channels();
++  std::array<bool, slice_tdm::max_nof_slices> active{};
++  unsigned                                    nof_active  = 0;
++  int                                         lone_active = -1;
++  for (unsigned i = 0, e = st.slices.size(); i != e; ++i) {
++    active[i] = lch.dl_pending_bytes(st.slices[i].id) > 0;
++    if (active[i]) {
++      ++nof_active;
++      lone_active = static_cast<int>(i);
++    }
++  }
++  if (nof_active == 1) {
++    // A lone active slice owns the slot without earning or paying any credit, as in the reference gNB (the credit loop
++    // there runs only when two or more slices have data). With the fixed debit this matters: earning its weight and
++    // paying 100 would make the credit of a slice that is alone for a while fall steadily, and it would then lose every
++    // slot for a long time when the other slices return.
++    st.dl_owner_idx = lone_active;
++    return lone_active;
++  }
++  unsigned sum_weights = 0;
++  for (unsigned i = 0, e = st.slices.size(); i != e; ++i) {
++    if (active[i]) {
++      st.dl_credits[i] += st.weights[i];
++      sum_weights += st.weights[i];
++    }
++  }
++  int     best        = -1;
++  int64_t best_credit = std::numeric_limits<int64_t>::min();
++  for (unsigned i = 0, e = st.slices.size(); i != e; ++i) {
++    if (active[i] and st.dl_credits[i] > best_credit) {
++      best_credit = st.dl_credits[i];
++      best        = static_cast<int>(i);
++    }
++  }
++  if (best >= 0) {
++    st.dl_credits[best] -= dl_fixed_credit_debit ? 100 : static_cast<int64_t>(sum_weights);
++  }
++  st.dl_owner_idx = best;
++  return best;
++}
++
++bool slice_tdm_scheduler::dl_newtx_allowed(const slice_ue& u, slot_point pdsch_slot)
++{
++  const ran_slice_id_t sid = u.ran_slice_id();
++  if (not is_tdm_slice(sid)) {
++    return true;
++  }
++  ue_state& st = ue_states[static_cast<unsigned>(u.ue_index())];
++
++  if (st.slices.size() >= 2) {
++    // One UE with several slices: the slice that owns this DL slot for the UE.
++    const int owner = ss_dl_owner(u.ue_index(), st, pdsch_slot);
++    return owner < 0 or st.slices[owner].id == sid;
++  }
++  if (st.slices.size() == 1 and ns_slices.size() >= 2) {
++    // Several UEs with one slice each: the owner of the slot in the cell-wide map.
++    const int owner = slice_tdm::slot_owner_index(
++        pdsch_slot.sfn(), pdsch_slot.slot_index(), dl_capable_slots, span<const uint8_t>(ns_weights).first(ns_slices.size()));
++    return owner < 0 or ns_slices[owner].id == sid;
++  }
++  return true;
++}
++
++bool slice_tdm_scheduler::ul_newtx_allowed(const slice_ue& u, slot_point pusch_slot) const
++{
++  const ran_slice_id_t sid = u.ran_slice_id();
++  if (not is_tdm_slice(sid)) {
++    return true;
++  }
++  const ue_state& st = ue_states[static_cast<unsigned>(u.ue_index())];
++
++  if (st.slices.size() >= 2) {
++    // One UE with several slices: the slice that owns this UL slot, as computed by the UE as well.
++    const int owner = slice_tdm::slot_owner_index(
++        pusch_slot.sfn(), pusch_slot.slot_index(), ul_capable_slots, span<const uint8_t>(st.weights).first(st.slices.size()));
++    if (owner < 0 or st.slices[owner].id == sid) {
++      return true;
++    }
++    if (not ul_work_conserving) {
++      return false;
++    }
++    // Work-conserving mode: if the owner has no pending UL data, the first other slice that has some may use the slot.
++    const ue_logical_channel_repository& lch = ues[u.ue_index()].logical_channels();
++    if (lch.ul_pending_bytes(st.slices[owner].id) > 0) {
++      return false;
++    }
++    for (const slice_entry& sl : st.slices) {
++      if (sl.id != st.slices[owner].id and lch.ul_pending_bytes(sl.id) > 0) {
++        return sl.id == sid;
++      }
++    }
++    return false;
++  }
++  if (st.slices.size() == 1 and ns_slices.size() >= 2) {
++    // Several UEs with one slice each: the owner of the slot in the cell-wide map.
++    const int owner = slice_tdm::slot_owner_index(
++        pusch_slot.sfn(), pusch_slot.slot_index(), ul_capable_slots, span<const uint8_t>(ns_weights).first(ns_slices.size()));
++    return owner < 0 or ns_slices[owner].id == sid;
++  }
++  return true;
++}
+diff --git a/lib/scheduler/slicing/slice_tdm_scheduler.h b/lib/scheduler/slicing/slice_tdm_scheduler.h
+new file mode 100644
+index 00000000..db7e9aca
+--- /dev/null
++++ b/lib/scheduler/slicing/slice_tdm_scheduler.h
+@@ -0,0 +1,121 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#pragma once
++
++#include "../config/cell_configuration.h"
++#include "../ue_context/ue_repository.h"
++#include "ran_slice_id.h"
++#include "slice_tdm.h"
++#include "slice_ue_repository.h"
++#include "ocudu/adt/static_vector.h"
++#include "ocudu/ocudulog/ocudulog.h"
++#include "ocudu/ran/slot_point.h"
++#include <array>
++#include <vector>
++
++namespace ocudu {
++
++/// \brief Credit-TDM network slicing of a cell.
++///
++/// In this mode the RAN slices share time instead of bandwidth: in each slot one slice owns the whole carrier, in
++/// proportion to the slice weights. The class decides whether a UE may start a new transmission for a given RAN slice
++/// in a given slot, and sends the slice hint MAC CEs that let a UE derive the owner of every UL slot by itself.
++///
++/// Only the configured RAN slices take part (the SRB slice and the default DRB slice are never gated). A UE belongs to
++/// the slices that hold at least one of its logical channels.
++/// - A UE with two or more slices (one UE, several slices): in each DL slot one slice owns the slot, chosen by a credit
++///   round robin among the slices of the UE that have pending DL data; each UL slot is owned by the slice returned by
++///   \c slice_tdm::slot_owner_index over the slices of the UE, ordered by slice identifier.
++/// - A UE with one slice (several UEs, one slice each): a new transmission is allowed only in the slots that its slice
++///   owns in a cell-wide map over the distinct slices held by single-slice UEs (it has no effect while there are fewer
++///   than two such slices). The UL map ranks UL-capable slots, the DL map ranks DL-capable slots.
++/// HARQ retransmissions are never gated.
++class slice_tdm_scheduler
++{
++public:
++  /// A configured RAN slice that takes part in the credit-TDM mode.
++  struct slice_context {
++    ran_slice_id_t             id;
++    uint8_t                    weight;
++    const slice_ue_repository* ues;
++  };
++
++  slice_tdm_scheduler(const cell_configuration& cell_cfg_, ue_repository& ues_, std::vector<slice_context> slices_);
++
++  /// Called at the start of each slot, before the slice candidates are generated.
++  void slot_indication(slot_point slot_tx);
++
++  /// Signals that the UE-to-slice membership changed (UE added, reconfigured, removed or configuration applied).
++  void handle_ue_slices_changed() { membership_dirty = true; }
++
++  /// \brief Whether the UE of a slice may start a new PDSCH in the given slot.
++  /// \remark The slice owner of a UE with several slices is decided once per UE and slot.
++  bool dl_newtx_allowed(const slice_ue& u, slot_point pdsch_slot);
++
++  /// Whether the UE of a slice may start a new PUSCH in the given slot.
++  bool ul_newtx_allowed(const slice_ue& u, slot_point pusch_slot) const;
++
++  /// \brief Slice identifier carried by the slice hint CE: 1 for the first configured slice, 2 for the next one, and
++  /// so on. The slices of a UE are ordered by this value.
++  static uint8_t to_hint_slice_id(ran_slice_id_t id) { return static_cast<uint8_t>(id.value() - DEFAULT_DRB_RAN_SLICE_ID.value()); }
++
++  /// Whether a RAN slice takes part in the credit-TDM mode.
++  static bool is_tdm_slice(ran_slice_id_t id) { return id > DEFAULT_DRB_RAN_SLICE_ID; }
++
++  /// Number of configured slices held by the UE. Used for logging and testing.
++  unsigned nof_ue_slices(du_ue_index_t ue_index) const { return ue_states[static_cast<unsigned>(ue_index)].slices.size(); }
++
++  /// Number of distinct slices that are held by single-slice UEs. Used for logging and testing.
++  unsigned nof_single_slice_map_entries() const { return ns_slices.size(); }
++
++private:
++  struct slice_entry {
++    ran_slice_id_t id;
++    uint8_t        weight;
++  };
++
++  /// Credit-TDM context of a UE.
++  struct ue_state {
++    /// Slices of the UE, ordered by slice identifier.
++    static_vector<slice_entry, slice_tdm::max_nof_slices> slices;
++    /// Weights of the slices of the UE, in the same order.
++    std::array<uint8_t, slice_tdm::max_nof_slices> weights{};
++    /// DL credits of the slices of the UE, in the same order.
++    std::array<int64_t, slice_tdm::max_nof_slices> dl_credits{};
++    /// Slot for which \c dl_owner was decided.
++    slot_point dl_owner_slot;
++    /// Slice that owns the DL slot \c dl_owner_slot, or -1 if no slice of the UE has DL data.
++    int dl_owner_idx = -1;
++    /// Slot at which the slice hints are due. Invalid means due now.
++    slot_point next_hint_slot;
++  };
++
++  void rebuild_membership();
++  void send_hints(du_ue_index_t ue_index, const ue_state& st);
++  int  ss_dl_owner(du_ue_index_t ue_index, ue_state& st, slot_point pdsch_slot);
++
++  const cell_configuration& cell_cfg;
++  ue_repository&            ues;
++  ocudulog::basic_logger&   logger;
++
++  const std::vector<slice_context>        slices;
++  const std::vector<uint8_t>              dl_capable_slots;
++  const std::vector<uint8_t>              ul_capable_slots;
++  const bool                              ul_work_conserving;
++  const bool                              dl_fixed_credit_debit;
++  const unsigned                          hint_period_slots;
++
++  bool membership_dirty = true;
++
++  /// State of the UEs that hold at least one configured slice, indexed by DU UE index.
++  std::vector<ue_state>         ue_states;
++  std::vector<du_ue_index_t>    tracked_ues;
++
++  /// Cell-wide map of the distinct slices held by single-slice UEs, ordered by slice identifier.
++  static_vector<slice_entry, slice_tdm::max_nof_slices>      ns_slices;
++  std::array<uint8_t, slice_tdm::max_nof_slices>             ns_weights{};
++};
++
++} // namespace ocudu
+diff --git a/lib/scheduler/slicing/slice_ue_repository.cpp b/lib/scheduler/slicing/slice_ue_repository.cpp
+index 191eb319..33bdebde 100644
+--- a/lib/scheduler/slicing/slice_ue_repository.cpp
++++ b/lib/scheduler/slicing/slice_ue_repository.cpp
+@@ -98,6 +98,17 @@ static units::bytes sum_allocated_ul_harq_bytes(const ue& u)
+   return bytes_in_harqs;
+ }
+ 
++/// Sum of the bytes that are in the active UL HARQs of the UE that were allocated for the given RAN slice.
++static units::bytes sum_allocated_ul_harq_bytes(const ue& u, ran_slice_id_t slice_id)
++{
++  units::bytes bytes_in_harqs{0};
++  for (unsigned cell_idx = 0, e = u.nof_cells(); cell_idx != e; ++cell_idx) {
++    const ue_cell& cc = u.get_cell(to_serv_cell_index(cell_idx));
++    bytes_in_harqs += cc.harqs.ul_bytes_waiting_ack(slice_id);
++  }
++  return bytes_in_harqs;
++}
++
+ unsigned slice_ue::pending_ul_newtx_bytes() const
+ {
+   static constexpr unsigned SR_GRANT_BYTES = 512;
+@@ -106,8 +117,14 @@ unsigned slice_ue::pending_ul_newtx_bytes() const
+   int harqs_in_bytes = -1;
+ 
+   if (pending_bytes > 0) {
+-    // Subtract the bytes already allocated in UL HARQs.
+-    harqs_in_bytes = static_cast<int>(sum_allocated_ul_harq_bytes(u).value());
++    // Subtract the bytes already allocated in UL HARQs. In the credit-TDM mode the UL HARQs of the other slices of the
++    // UE carry data of other logical channel groups, so only the ones of this slice are subtracted (otherwise a slice
++    // with little data would not get its turn while another slice of the same UE has grants in flight).
++    const bool per_slice_harqs = ue_cc.cfg().cell_cfg_common.expert_cfg.ue.slice_tdm.enabled and
++                                 slice_id != SRB_RAN_SLICE_ID and slice_id != DEFAULT_DRB_RAN_SLICE_ID;
++    harqs_in_bytes = static_cast<int>((per_slice_harqs ? sum_allocated_ul_harq_bytes(u, slice_id)
++                                                       : sum_allocated_ul_harq_bytes(u))
++                                          .value());
+     pending_bytes -= harqs_in_bytes;
+     if (pending_bytes > 0) {
+       return std::max(pending_bytes, 0);
+diff --git a/lib/scheduler/ue_context/logical_channel_system.cpp b/lib/scheduler/ue_context/logical_channel_system.cpp
+index e6bcc3f7..39ba3589 100644
+--- a/lib/scheduler/ue_context/logical_channel_system.cpp
++++ b/lib/scheduler/ue_context/logical_channel_system.cpp
+@@ -731,6 +731,16 @@ void logical_channel_system::handle_mac_ce_indication(soa::row_id ue_row_id, con
+       pending_ces[it.id()].info.ce_payload = ce.ce_payload;
+       return;
+     }
++    if (ce.ce_lcid == lcid_dl_sch_t::SLICE_HINT and it->info.ce_lcid == lcid_dl_sch_t::SLICE_HINT) {
++      // There is at most one pending slice hint CE per slice. A newer hint for the same slice replaces the pending one.
++      // Note: Size of slice hint CE is fixed, so no need to update pending CE bytes.
++      const auto* new_hint = std::get_if<slice_hint_ce_payload>(&ce.ce_payload);
++      const auto* old_hint = std::get_if<slice_hint_ce_payload>(&it->info.ce_payload);
++      if (new_hint != nullptr and old_hint != nullptr and new_hint->slice_id == old_hint->slice_id) {
++        pending_ces[it.id()].info.ce_payload = ce.ce_payload;
++        return;
++      }
++    }
+     tail = it;
+   }
+   // New CE, append to the list.
+@@ -1182,7 +1192,14 @@ ocudu::allocate_mac_ces(dl_msg_tb_info& tb_info, ue_logical_channel_repository&
+ {
+   unsigned rem_tbs = total_tbs.value();
+ 
+-  while (lch_mng.has_pending_ces() and not tb_info.lc_chs_to_sched.full()) {
++  // A TB holds at most MAX_LC_PER_TB (4) subPDUs. Credit-TDM sends one slice hint CE per slice, so with 4 or more slices
++  // the CEs took every entry and the TB went out with no MAC SDU, all padding (sim-vc2 2026-11-03: one full DL slot every
++  // hint period, about 4 Mb/s at N = 5 and 7). Keep one entry for MAC SDUs when the UE has DL data; the remaining CEs go
++  // in the next TB.
++  const bool   has_dl_sdus = lch_mng.total_dl_pending_bytes() > lch_mng.pending_ce_bytes();
++  const size_t max_ce_subpdus =
++      has_dl_sdus ? tb_info.lc_chs_to_sched.capacity() - 1 : tb_info.lc_chs_to_sched.capacity();
++  while (lch_mng.has_pending_ces() and tb_info.lc_chs_to_sched.size() < max_ce_subpdus) {
+     dl_msg_lc_info subpdu;
+     unsigned       alloc_bytes = lch_mng.allocate_mac_ce(subpdu, rem_tbs);
+     if (alloc_bytes == 0) {
+diff --git a/lib/scheduler/ue_context/logical_channel_system.h b/lib/scheduler/ue_context/logical_channel_system.h
+index 98cc3195..7c52240c 100644
+--- a/lib/scheduler/ue_context/logical_channel_system.h
++++ b/lib/scheduler/ue_context/logical_channel_system.h
+@@ -254,7 +254,7 @@ public:
+     /// LCID of the MAC CE.
+     lcid_dl_sch_t ce_lcid;
+     /// Holds payload of CE except UE Contention Resolution Identity.
+-    std::variant<ta_cmd_ce_payload, dummy_ce_payload> ce_payload = dummy_ce_payload{0};
++    std::variant<ta_cmd_ce_payload, dummy_ce_payload, slice_hint_ce_payload> ce_payload = dummy_ce_payload{0};
+   };
+ 
+   logical_channel_system();
+diff --git a/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp b/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
+index 7d84e983..96c0d873 100644
+--- a/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
++++ b/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
+@@ -45,20 +45,22 @@ void intra_slice_scheduler::slice_ue_group_scheduler::fill_ue_dl_candidate_group
+     std::vector<ue_newtx_candidate>& candidates,
+     const dl_ran_slice_candidate&    slice)
+ {
+-  fill_ue_candidate_group(candidates, true, slice.get_slice_ues());
++  fill_ue_candidate_group(candidates, true, slice.get_slice_ues(), slice);
+ }
+ 
+ void intra_slice_scheduler::slice_ue_group_scheduler::fill_ue_ul_candidate_group(
+     std::vector<ue_newtx_candidate>& candidates,
+     const ul_ran_slice_candidate&    slice)
+ {
+-  fill_ue_candidate_group(candidates, false, slice.get_slice_ues());
++  fill_ue_candidate_group(candidates, false, slice.get_slice_ues(), slice);
+ }
+ 
++template <typename SliceCandidate>
+ void intra_slice_scheduler::slice_ue_group_scheduler::fill_ue_candidate_group(
+     std::vector<ue_newtx_candidate>& candidates,
+     bool                             is_dl,
+-    const slice_ue_repository&       slice_ues)
++    const slice_ue_repository&       slice_ues,
++    const SliceCandidate&            slice)
+ {
+   candidates.clear();
+ 
+@@ -102,6 +104,10 @@ void intra_slice_scheduler::slice_ue_group_scheduler::fill_ue_candidate_group(
+       // ues_with_data may return true due to pending SR/CE even if the slice is not active.
+       continue;
+     }
++    if (not slice.newtx_allowed(*ue_it)) {
++      // Credit-TDM slicing: this slice does not own the slot for this UE.
++      continue;
++    }
+     std::optional<ue_newtx_candidate> ue_candidate =
+         is_dl ? parent->create_newtx_dl_candidate(*ue_it) : parent->create_newtx_ul_candidate(*ue_it);
+     if (ue_candidate.has_value()) {
+diff --git a/lib/scheduler/ue_scheduling/intra_slice_scheduler.h b/lib/scheduler/ue_scheduling/intra_slice_scheduler.h
+index ad2951ce..2e752eb0 100644
+--- a/lib/scheduler/ue_scheduling/intra_slice_scheduler.h
++++ b/lib/scheduler/ue_scheduling/intra_slice_scheduler.h
+@@ -51,9 +51,11 @@ private:
+     void fill_ue_ul_candidate_group(std::vector<ue_newtx_candidate>& candidates, const ul_ran_slice_candidate& slice);
+ 
+   private:
++    template <typename SliceCandidate>
+     void fill_ue_candidate_group(std::vector<ue_newtx_candidate>& candidates,
+                                  bool                             is_dl,
+-                                 const slice_ue_repository&       slice_ues);
++                                 const slice_ue_repository&       slice_ues,
++                                 const SliceCandidate&            slice);
+ 
+     intra_slice_scheduler* parent;
+ 
+diff --git a/tests/unittests/apps/yaml_roundtrip_gnb_test.cpp b/tests/unittests/apps/yaml_roundtrip_gnb_test.cpp
+index b24c301a..7188c52b 100644
+--- a/tests/unittests/apps/yaml_roundtrip_gnb_test.cpp
++++ b/tests/unittests/apps/yaml_roundtrip_gnb_test.cpp
+@@ -5,11 +5,18 @@
+ #include "apps/gnb/gnb_appconfig_cli11_schema.h"
+ #include "apps/gnb/gnb_appconfig_yaml_writer.h"
+ #include "apps/units/flexible_o_du/flexible_o_du_application_unit.h"
++#include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h"
++#include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.h"
++#include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.h"
++#include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.h"
+ #include "apps/units/o_cu_cp/o_cu_cp_application_unit.h"
+ #include "apps/units/o_cu_up/o_cu_up_application_unit.h"
+ #include "yaml_roundtrip_test_helpers.h"
++#include "ocudu/du/du_high/du_high_configuration.h"
++#include "ocudu/scheduler/config/slice_tdm_env.h"
+ #include "ocudu/support/config_parsers.h"
+ #include "CLI/CLI11.hpp"
++#include <cstdlib>
+ 
+ #ifndef CONFIGS_DIR
+ #error "CONFIGS_DIR must be defined to point at the repo's configs/ directory"
+@@ -94,6 +101,243 @@ INSTANTIATE_TEST_SUITE_P(,
+                                            "gnb_ru_ran550_tdd_n78_100mhz_4x2.yml",
+                                            "gnb_ru_rpqn4800e_tdd_n78_20mhz_2x2.yml"));
+ 
++/// The credit-TDM slicing example configurations: the keys must be accepted by the gNB schema (unknown keys are errors)
++/// and the three slices keep their order, their SD and their max PRB policy ratio, which is the TDM weight.
++/// Note: the generic leaf-preservation check is not used here, because the YAML writer does not re-emit three leaves of
++/// the validated qos/slicing blocks that these files share with the over-the-air configuration (slicing[].sst, which it
++/// prints as a character, qos[].f1u_cu_up and the RLC UM queue-bytes); parsing them is fine.
++class gnb_slicing_tdm_config_test : public ::testing::TestWithParam<std::string>
++{};
++
++/// Reads an example file that carries placeholders for the addresses of the machine that runs the gNB, and fills them.
++std::string read_example_with_addresses(const std::string& name)
++{
++  std::string text = read_file(CONFIGS + "/" + name);
++  for (const char* placeholder : {"AMF_ADDRESS_PLACEHOLDER", "GNB_BIND_ADDRESS_PLACEHOLDER"}) {
++    for (std::size_t pos = text.find(placeholder); pos != std::string::npos; pos = text.find(placeholder, pos)) {
++      text.replace(pos, std::string(placeholder).size(), "127.0.0.1");
++    }
++  }
++  return text;
++}
++
++TEST_P(gnb_slicing_tdm_config_test, keys_are_accepted_and_slices_keep_order_and_weights)
++{
++  const std::string text = read_example_with_addresses(GetParam());
++  YAML::Node        out  = load_and_emit(text);
++  ASSERT_TRUE(out["cell_cfg"]["slicing"]);
++  const YAML::Node slicing = out["cell_cfg"]["slicing"];
++  ASSERT_EQ(slicing.size(), 3U);
++  const unsigned expected_sd[3]     = {1, 8, 3};
++  const unsigned expected_weight[3] = {60, 30, 10};
++  for (unsigned i = 0; i != 3; ++i) {
++    EXPECT_EQ(slicing[i]["sd"].as<unsigned>(), expected_sd[i]);
++    EXPECT_EQ(slicing[i]["sched_cfg"]["max_prb_policy_ratio"].as<unsigned>(), expected_weight[i]);
++  }
++}
++
++INSTANTIATE_TEST_SUITE_P(,
++                         gnb_slicing_tdm_config_test,
++                         ::testing::Values("gnb_n46_40mhz_slicing_tdm_ota.yml",
++                                           "gnb_n46_40mhz_slicing_tdm_zmq.yml",
++                                           "gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml"));
++
++/// Sets (or, for a null value, unsets) an environment variable and restores the previous state when destroyed.
++class scoped_env
++{
++public:
++  scoped_env(const char* name_, const char* value) : name(name_)
++  {
++    if (const char* previous = std::getenv(name)) {
++      had_value      = true;
++      previous_value = previous;
++    }
++    if (value != nullptr) {
++      ::setenv(name, value, 1);
++    } else {
++      ::unsetenv(name);
++    }
++  }
++  ~scoped_env()
++  {
++    if (had_value) {
++      ::setenv(name, previous_value.c_str(), 1);
++    } else {
++      ::unsetenv(name);
++    }
++  }
++
++private:
++  const char* name;
++  bool        had_value = false;
++  std::string previous_value;
++};
++
++/// Parses the DU-high part of a gNB YAML text (the sections of the other units are ignored), and returns the parsed
++/// configuration, which is what the gNB application validates and translates at start-up.
++du_high_parsed_config parse_du_high_part(const std::string& yaml_text)
++{
++  temp_yaml_file tmp(yaml_text);
++
++  CLI::App app("du_high slicing env test");
++  app.config_formatter(create_yaml_config_parser());
++  // The sections of the other units (log, cu_cp, ru_sdr, ...) are not part of the DU-high schema: capture them.
++  app.allow_extras();
++  app.allow_config_extras(CLI::config_extras_mode::capture);
++  std::string cfg_path;
++  app.set_config("-c,", cfg_path, "Read config from file", false);
++
++  du_high_parsed_config parsed;
++  configure_cli11_with_du_high_config_schema(app, parsed);
++  std::vector<const char*> argv = {"gnb", "-c", tmp.path().c_str()};
++  app.parse(static_cast<int>(argv.size()), argv.data());
++  autoderive_du_high_parameters_after_parsing(app, parsed.config);
++  return parsed;
++}
++
++/// The path from the environment of the gNB process to the scheduler: the example YAML files and the environment go
++/// through the same translators as in the application, and the expert configuration and the slice weights that the
++/// scheduler receives are checked. This is the link that the scheduler unit tests, which set their configuration
++/// directly, do not cover.
++class gnb_slicing_tdm_env_test : public ::testing::TestWithParam<std::string>
++{
++protected:
++  odu::du_high_configuration translate(const du_high_parsed_config& parsed)
++  {
++    odu::du_high_configuration du_hi_cfg;
++    generate_du_high_config(du_hi_cfg, parsed.config);
++    return du_hi_cfg;
++  }
++};
++
++TEST_P(gnb_slicing_tdm_env_test, with_the_environment_set_the_scheduler_gets_the_mode_and_the_slice_weights)
++{
++  scoped_env        keep_a("OCUDU_SLICE_TDM", "1");
++  scoped_env        keep_b("OCUDU_SLICE_TDM_UL_FALLBACK", nullptr);
++  scoped_env        keep_c("OCUDU_SLICE_TDM_DL_FIXED_DEBIT", nullptr);
++  scoped_env        keep_d("OCUDU_SLICE_HINT_PERIOD_MS", nullptr);
++  const std::string text   = read_example_with_addresses(GetParam());
++  const auto        parsed = parse_du_high_part(text);
++  ASSERT_EQ(parsed.config.cells_cfg.size(), 1U);
++
++  const odu::du_high_configuration du_hi_cfg = translate(parsed);
++
++  // Expert configuration of the scheduler.
++  const scheduler_slice_tdm_expert_config& tdm = du_hi_cfg.ran.sched_cfg.ue.slice_tdm;
++  EXPECT_TRUE(tdm.enabled);
++  EXPECT_FALSE(tdm.ul_work_conserving);
++  EXPECT_FALSE(tdm.dl_fixed_credit_debit);
++  EXPECT_EQ(tdm.hint_period, std::chrono::milliseconds{10});
++
++  // Slice weights in the cell configuration, in the order of the slicing section.
++  ASSERT_EQ(du_hi_cfg.ran.cells.size(), 1U);
++  const auto& members = du_hi_cfg.ran.cells[0].rrm_policy_members;
++  ASSERT_EQ(members.size(), 3U);
++  const unsigned expected_sd[3]     = {1, 8, 3};
++  const unsigned expected_weight[3] = {60, 30, 10};
++  for (unsigned i = 0; i != 3; ++i) {
++    EXPECT_EQ(members[i].rrc_member.s_nssai.sst.value(), 1U);
++    EXPECT_EQ(members[i].rrc_member.s_nssai.sd.value(), expected_sd[i]);
++    EXPECT_EQ(members[i].tdm_weight, expected_weight[i]);
++  }
++}
++
++TEST_P(gnb_slicing_tdm_env_test, without_the_environment_the_mode_is_off_and_start_up_warns_about_the_ratios)
++{
++  scoped_env keep_a("OCUDU_SLICE_TDM", nullptr);
++  scoped_env keep_b("OCUDU_SLICE_TDM_UL_FALLBACK", nullptr);
++  scoped_env keep_c("OCUDU_SLICE_TDM_DL_FIXED_DEBIT", nullptr);
++  scoped_env keep_d("OCUDU_SLICE_HINT_PERIOD_MS", nullptr);
++  const auto parsed = parse_du_high_part(read_example_with_addresses(GetParam()));
++  EXPECT_FALSE(translate(parsed).ran.sched_cfg.ue.slice_tdm.enabled);
++
++  // The start-up validation accepts the file and warns that the ratios will act as hard PRB limits.
++  testing::internal::CaptureStdout();
++  const bool valid = validate_du_high_config(parsed.config);
++  const std::string out = testing::internal::GetCapturedStdout();
++  ASSERT_TRUE(valid) << out;
++  EXPECT_NE(out.find("WARNING: the slicing section sets max_prb_policy_ratio below 100"), std::string::npos) << out;
++  EXPECT_NE(out.find("OCUDU_SLICE_TDM=1"), std::string::npos) << out;
++  EXPECT_NE(out.find("sst=1 sd=1: 60, sst=1 sd=8: 30, sst=1 sd=3: 10"), std::string::npos) << out;
++
++  // With the mode on there is no warning.
++  scoped_env on("OCUDU_SLICE_TDM", "1");
++  testing::internal::CaptureStdout();
++  const bool valid_on = validate_du_high_config(parsed.config);
++  const std::string out_on = testing::internal::GetCapturedStdout();
++  ASSERT_TRUE(valid_on) << out_on;
++  EXPECT_EQ(out_on.find("WARNING"), std::string::npos) << out_on;
++}
++
++INSTANTIATE_TEST_SUITE_P(,
++                         gnb_slicing_tdm_env_test,
++                         ::testing::Values("gnb_n46_40mhz_slicing_tdm_ota.yml",
++                                           "gnb_n46_40mhz_slicing_tdm_zmq.yml",
++                                           "gnb_n46_40mhz_slicing_tdm_zmq_ul0.yml"));
++
++TEST(slice_tdm_env_test, every_switch_is_read_and_invalid_values_keep_the_defaults)
++{
++  {
++    scoped_env a("OCUDU_SLICE_TDM", nullptr);
++    scoped_env b("OCUDU_SLICE_TDM_UL_FALLBACK", nullptr);
++    scoped_env c("OCUDU_SLICE_TDM_DL_FIXED_DEBIT", nullptr);
++    scoped_env d("OCUDU_SLICE_HINT_PERIOD_MS", nullptr);
++    const auto cfg = make_slice_tdm_expert_config_from_env();
++    EXPECT_FALSE(cfg.enabled);
++    EXPECT_FALSE(cfg.ul_work_conserving);
++    EXPECT_FALSE(cfg.dl_fixed_credit_debit);
++    EXPECT_EQ(cfg.hint_period, std::chrono::milliseconds{10});
++    EXPECT_FALSE(slice_tdm_enabled_in_env());
++  }
++  {
++    scoped_env a("OCUDU_SLICE_TDM", "0");
++    EXPECT_FALSE(make_slice_tdm_expert_config_from_env().enabled);
++    EXPECT_FALSE(slice_tdm_enabled_in_env());
++  }
++  {
++    scoped_env a("OCUDU_SLICE_TDM", "1");
++    scoped_env b("OCUDU_SLICE_TDM_UL_FALLBACK", "1");
++    scoped_env c("OCUDU_SLICE_TDM_DL_FIXED_DEBIT", "1");
++    scoped_env d("OCUDU_SLICE_HINT_PERIOD_MS", "25");
++    const auto cfg = make_slice_tdm_expert_config_from_env();
++    EXPECT_TRUE(cfg.enabled);
++    EXPECT_TRUE(cfg.ul_work_conserving);
++    EXPECT_TRUE(cfg.dl_fixed_credit_debit);
++    EXPECT_EQ(cfg.hint_period, std::chrono::milliseconds{25});
++    EXPECT_TRUE(slice_tdm_enabled_in_env());
++  }
++  for (const char* bad : {"0", "-5", "1001", "abc", ""}) {
++    scoped_env d("OCUDU_SLICE_HINT_PERIOD_MS", bad);
++    EXPECT_EQ(make_slice_tdm_expert_config_from_env().hint_period, std::chrono::milliseconds{10}) << "value '" << bad << "'";
++  }
++}
++
++TEST(slice_tdm_warning_test, only_slices_limited_below_100_are_listed_and_the_mode_silences_the_warning)
++{
++  std::vector<du_high_unit_cell_slice_config> slices(3);
++  slices[0].sst                         = 1;
++  slices[0].sd                          = 1;
++  slices[0].sched_cfg.max_prb_policy_ratio = 60;
++  slices[1].sst                         = 1;
++  slices[1].sd                          = 8;
++  slices[2].sst                         = 2; // Default ratio 100 and no SD.
++
++  testing::internal::CaptureStdout();
++  EXPECT_TRUE(warn_if_slicing_ratios_are_used_without_tdm_mode(slices, false));
++  const std::string out = testing::internal::GetCapturedStdout();
++  EXPECT_NE(out.find("(sst=1 sd=1: 60)"), std::string::npos) << out;
++
++  testing::internal::CaptureStdout();
++  EXPECT_FALSE(warn_if_slicing_ratios_are_used_without_tdm_mode(slices, true));
++  EXPECT_TRUE(testing::internal::GetCapturedStdout().empty());
++
++  // No slice is limited: nothing to warn about.
++  slices[0].sched_cfg.max_prb_policy_ratio = 100;
++  testing::internal::CaptureStdout();
++  EXPECT_FALSE(warn_if_slicing_ratios_are_used_without_tdm_mode(slices, false));
++  EXPECT_TRUE(testing::internal::GetCapturedStdout().empty());
++}
++
+ TEST(gnb_default_config_test, roundtrip)
+ {
+   YAML::Node a = emit_defaults();
+diff --git a/tests/unittests/du_manager/CMakeLists.txt b/tests/unittests/du_manager/CMakeLists.txt
+index d3dd769d..6a266079 100644
+--- a/tests/unittests/du_manager/CMakeLists.txt
++++ b/tests/unittests/du_manager/CMakeLists.txt
+@@ -72,7 +72,8 @@ add_executable(du_ran_resource_manager_test
+         du_drx_resource_manager_test.cpp
+         decode_ue_nr_cap_container_test.cpp
+         du_meas_config_manager_test.cpp
+-        du_pxsch_repetition_resource_manager_test.cpp)
++        du_pxsch_repetition_resource_manager_test.cpp
++        du_bearer_slice_tdm_test.cpp)
+ target_include_directories(du_ran_resource_manager_test PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(du_ran_resource_manager_test du_manager_test_helpers sched_test_doubles gtest ocudu_gtest_main)
+ gtest_discover_tests(du_ran_resource_manager_test)
+diff --git a/tests/unittests/du_manager/du_bearer_slice_tdm_test.cpp b/tests/unittests/du_manager/du_bearer_slice_tdm_test.cpp
+new file mode 100644
+index 00000000..579ae6fe
+--- /dev/null
++++ b/tests/unittests/du_manager/du_bearer_slice_tdm_test.cpp
+@@ -0,0 +1,161 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "du_manager_test_helpers.h"
++#include "lib/du/du_high/du_manager/converters/scheduler_configuration_helpers.h"
++#include "lib/du/du_high/du_manager/du_ue/du_ue.h"
++#include "lib/du/du_high/du_manager/ran_resource_management/du_bearer_resource_manager.h"
++#include "ocudu/du/du_high/du_qos_config_helpers.h"
++#include <cstdlib>
++#include <gtest/gtest.h>
++#include <map>
++
++using namespace ocudu;
++using namespace odu;
++
++namespace {
++
++/// Sets an environment variable for the duration of a test.
++class scoped_env
++{
++public:
++  scoped_env(const char* name_, const char* value) : name(name_)
++  {
++    if (value != nullptr) {
++      ::setenv(name, value, 1);
++    } else {
++      ::unsetenv(name);
++    }
++  }
++  ~scoped_env() { ::unsetenv(name); }
++
++private:
++  const char* name;
++};
++
++class du_bearer_slice_tdm_tester : public ::testing::Test
++{
++protected:
++  du_bearer_slice_tdm_tester() :
++    qos_cfg_list(config_helpers::make_default_du_qos_config_list(true, 1000)),
++    mng(srb_cfg_list, qos_cfg_list, ocudulog::fetch_basic_logger("TEST"))
++  {
++  }
++
++  /// Sets up three DRBs of one UE.
++  du_ue_resource_config setup_three_drbs()
++  {
++    du_ue_resource_config ue_cfg;
++    auto req = create_f1ap_ue_context_update_request(
++        to_du_ue_index(0), {srb_id_t::srb1}, {drb_id_t::drb1, drb_id_t::drb2, drb_id_t::drb3}, {});
++    du_ue_bearer_resource_update_request upd{req.srbs_to_setup, req.drbs_to_setup, req.drbs_to_mod, req.drbs_to_rem};
++    auto                                  resp = mng.update(ue_cfg, upd, nullptr);
++    EXPECT_TRUE(resp.drbs_failed_to_setup.empty());
++    return ue_cfg;
++  }
++
++  std::map<srb_id_t, du_srb_config>       srb_cfg_list;
++  std::map<five_qi_t, du_qos_config>      qos_cfg_list;
++  du_bearer_resource_manager              mng;
++};
++
++} // namespace
++
++TEST_F(du_bearer_slice_tdm_tester, drbs_share_logical_channel_group_2_by_default)
++{
++  scoped_env            env("OCUDU_SLICE_TDM", nullptr);
++  du_ue_resource_config ue_cfg = setup_three_drbs();
++  for (drb_id_t drb : {drb_id_t::drb1, drb_id_t::drb2, drb_id_t::drb3}) {
++    ASSERT_EQ(ue_cfg.drbs[drb].mac_cfg.lcg_id, uint_to_lcg_id(2));
++  }
++}
++
++TEST_F(du_bearer_slice_tdm_tester, with_slice_tdm_each_drb_gets_its_own_logical_channel_group)
++{
++  scoped_env            env("OCUDU_SLICE_TDM", "1");
++  du_ue_resource_config ue_cfg = setup_three_drbs();
++  // DRB LCIDs are 4, 5, 6 and the groups 1, 2, 3: the UL buffer status of different slices of one UE does not share a group.
++  ASSERT_EQ(ue_cfg.drbs[drb_id_t::drb1].lcid, uint_to_lcid(4));
++  ASSERT_EQ(ue_cfg.drbs[drb_id_t::drb2].lcid, uint_to_lcid(5));
++  ASSERT_EQ(ue_cfg.drbs[drb_id_t::drb3].lcid, uint_to_lcid(6));
++  ASSERT_EQ(ue_cfg.drbs[drb_id_t::drb1].mac_cfg.lcg_id, uint_to_lcg_id(1));
++  ASSERT_EQ(ue_cfg.drbs[drb_id_t::drb2].mac_cfg.lcg_id, uint_to_lcg_id(2));
++  ASSERT_EQ(ue_cfg.drbs[drb_id_t::drb3].mac_cfg.lcg_id, uint_to_lcg_id(3));
++  // The SRBs keep group 0.
++  ASSERT_EQ(ue_cfg.srbs[srb_id_t::srb1].mac_cfg.lcg_id, uint_to_lcg_id(0));
++}
++
++namespace {
++
++/// Logical channel group of each logical channel (by LCID) in the UE configuration that the DU hands to the scheduler.
++std::map<unsigned, unsigned> scheduler_logical_channel_groups(du_ue_resource_config& ue_cfg)
++{
++  // The scheduler configuration needs the PCell entry to exist.
++  ue_cfg.cell_group.cells.emplace(SERVING_PCELL_IDX, ue_cell_config{});
++  du_ue_context ue_ctx(to_du_ue_index(0),
++                       to_du_cell_index(0),
++                       to_rnti(0x4601),
++                       nr_cell_global_id_t{plmn_identity::test_value(), nr_cell_identity::create(1).value()});
++
++  const sched_ue_config_request req = create_scheduler_ue_config_request(ue_ctx, ue_cfg);
++  std::map<unsigned, unsigned>  groups;
++  for (const logical_channel_config& lc : *req.lc_config_list) {
++    groups[static_cast<unsigned>(lc.lcid)] = static_cast<unsigned>(lc.lc_group);
++  }
++  return groups;
++}
++
++} // namespace
++
++/// The logical channel groups seen by the scheduler (not only those in the DU resource configuration) are 1, 2, 3 for the
++/// three DRBs when the mode is on, because the scheduler attributes the UL buffer status of a slice per group.
++TEST_F(du_bearer_slice_tdm_tester, scheduler_sees_groups_1_2_3_for_the_three_drbs_with_slice_tdm)
++{
++  scoped_env            env("OCUDU_SLICE_TDM", "1");
++  du_ue_resource_config ue_cfg = setup_three_drbs();
++  const auto            groups = scheduler_logical_channel_groups(ue_cfg);
++  ASSERT_EQ(groups.count(4), 1U);
++  ASSERT_EQ(groups.count(5), 1U);
++  ASSERT_EQ(groups.count(6), 1U);
++  EXPECT_EQ(groups.at(4), 1U);
++  EXPECT_EQ(groups.at(5), 2U);
++  EXPECT_EQ(groups.at(6), 3U);
++  EXPECT_EQ(groups.at(1), 0U); // SRB1.
++}
++
++TEST_F(du_bearer_slice_tdm_tester, scheduler_sees_the_shared_group_2_for_the_three_drbs_without_slice_tdm)
++{
++  scoped_env            env("OCUDU_SLICE_TDM", nullptr);
++  du_ue_resource_config ue_cfg = setup_three_drbs();
++  const auto            groups = scheduler_logical_channel_groups(ue_cfg);
++  EXPECT_EQ(groups.at(4), 2U);
++  EXPECT_EQ(groups.at(5), 2U);
++  EXPECT_EQ(groups.at(6), 2U);
++}
++
++/// Seven DRBs (seven slices of one UE, the most TS 38.331 allows with maxLCG-ID = 7 and the SRBs in group 0) get seven distinct
++/// groups 1..7. With groups starting at 2 the 6th and 7th DRB shared group 7, and the 7th slice never got an UL grant.
++TEST_F(du_bearer_slice_tdm_tester, with_slice_tdm_seven_drbs_get_seven_distinct_groups)
++{
++  scoped_env            env("OCUDU_SLICE_TDM", "1");
++  du_ue_resource_config ue_cfg;
++  auto                  req = create_f1ap_ue_context_update_request(to_du_ue_index(0),
++                                                  {srb_id_t::srb1},
++                                                  {drb_id_t::drb1,
++                                                   drb_id_t::drb2,
++                                                   drb_id_t::drb3,
++                                                   drb_id_t::drb4,
++                                                   drb_id_t::drb5,
++                                                   drb_id_t::drb6,
++                                                   drb_id_t::drb7},
++                                                  {});
++  du_ue_bearer_resource_update_request upd{req.srbs_to_setup, req.drbs_to_setup, req.drbs_to_mod, req.drbs_to_rem};
++  auto                                  resp = mng.update(ue_cfg, upd, nullptr);
++  ASSERT_TRUE(resp.drbs_failed_to_setup.empty());
++  const auto groups = scheduler_logical_channel_groups(ue_cfg);
++  for (unsigned lcid = 4; lcid != 11; ++lcid) {
++    ASSERT_EQ(groups.count(lcid), 1U);
++    EXPECT_EQ(groups.at(lcid), lcid - 3) << "LCID " << lcid;
++  }
++}
+diff --git a/tests/unittests/mac/dl_sch_pdu_assembler_test.cpp b/tests/unittests/mac/dl_sch_pdu_assembler_test.cpp
+index 52a6cf22..a14dbba1 100644
+--- a/tests/unittests/mac/dl_sch_pdu_assembler_test.cpp
++++ b/tests/unittests/mac/dl_sch_pdu_assembler_test.cpp
+@@ -8,6 +8,7 @@
+ #include "tests/test_doubles/utils/test_rng.h"
+ #include "ocudu/mac/mac_pdu_format.h"
+ #include "ocudu/ran/pdsch/pdsch_constants.h"
++#include "ocudu/scheduler/result/pdsch_info.h"
+ #include "ocudu/support/bit_encoding.h"
+ #include <deque>
+ #include <gtest/gtest.h>
+@@ -292,3 +293,173 @@ TEST_F(mac_dl_sch_assembler_tester, pack_multiple_sdus_of_same_lcid)
+   byte_buffer result_pdu = byte_buffer::create(result.get_buffer()).value();
+   ASSERT_EQ(expected_result, result_pdu) << fmt_range_difference(expected_result, result_pdu);
+ }
++
++namespace {
++
++/// Result of parsing a DL-SCH MAC PDU the way the reference UE does.
++struct ue_parsed_dl_pdu {
++  std::vector<slice_hint_ce_payload>         hints;
++  std::vector<std::pair<unsigned, unsigned>> sdus; // (LCID, payload length)
++  bool                                       malformed  = false;
++  bool                                       padding    = false;
++  unsigned                                   nof_ta_cmd = 0;
++};
++
++/// Port of the subheader loop of the reference UE (nr_ue_process_mac_pdu_dl) for the subPDUs this test produces: the
++/// slice hint CE (LCID 0x2E, fixed size, 3 payload octets), the TA command CE (LCID 0x3D, fixed size, 1 octet), SDUs of
++/// LCIDs 0-32 with an 8-bit or a 16-bit length field, and padding (LCID 0x3F), which ends the parsing.
++ue_parsed_dl_pdu parse_like_the_ue(span<const uint8_t> pdu)
++{
++  ue_parsed_dl_pdu out;
++  size_t           pos = 0;
++  while (pos < pdu.size() and not out.padding) {
++    const unsigned lcid = pdu[pos] & 0x3fU;
++    const bool     f    = (pdu[pos] >> 6U) & 1U;
++    size_t         subheader_len = 1;
++    size_t         mac_len       = 0;
++    if (lcid == 0x2E) {
++      mac_len = 3;
++      if (pos + subheader_len + mac_len > pdu.size()) {
++        out.malformed = true;
++        break;
++      }
++      // The fixed-size CE has no F and L fields: bit 6 of the subheader is reserved and must be zero.
++      if (f) {
++        out.malformed = true;
++        break;
++      }
++      out.hints.push_back(slice_hint_ce_payload{pdu[pos + 1], pdu[pos + 2], pdu[pos + 3]});
++    } else if (lcid == 0x3D) {
++      mac_len = 1;
++      ++out.nof_ta_cmd;
++    } else if (lcid == 0x3F) {
++      out.padding = true;
++      break;
++    } else if (lcid <= 32) {
++      // Variable length subheader, as get_mac_len() of the reference.
++      if (pdu.size() - pos < 2 or (f and pdu.size() - pos < 3)) {
++        out.malformed = true;
++        break;
++      }
++      if (f) {
++        subheader_len = 3;
++        mac_len       = (static_cast<size_t>(pdu[pos + 1]) << 8U) | pdu[pos + 2];
++      } else {
++        subheader_len = 2;
++        mac_len       = pdu[pos + 1];
++      }
++      if (pos + subheader_len + mac_len > pdu.size()) {
++        out.malformed = true;
++        break;
++      }
++      out.sdus.emplace_back(lcid, mac_len);
++    } else {
++      out.malformed = true;
++      break;
++    }
++    pos += subheader_len + mac_len;
++  }
++  return out;
++}
++
++} // namespace
++
++TEST(mac_dl_sch_pdu, mac_ce_slice_hint_pack)
++{
++  // MAC PDU with the slice hint CE (3 B payload + 1 B header, fixed size CE, so no F and L fields)
++  // |   |   |   |   |   |   |   |   |
++  // | R | R |       LCID=0x2E       |  Octet 1
++  // |-------------------------------|
++  // |           Slice ID            |  Octet 2
++  // |          Target LCID          |  Octet 3
++  // |            Weight             |  Octet 4
++
++  std::vector<uint8_t> bytes(MAX_DL_PDU_LENGTH);
++  dl_sch_pdu           pdu(bytes);
++  pdu.add_slice_hint(slice_hint_ce_payload{1, 4, 60});
++  span<const uint8_t> result = pdu.get();
++
++  const std::vector<uint8_t> expected = {0x2E, 0x01, 0x04, 0x3C};
++  ASSERT_EQ(std::vector<uint8_t>(result.begin(), result.end()), expected);
++  ASSERT_EQ(lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.value(), 46U);
++  ASSERT_EQ(lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.sizeof_ce(), 3U);
++  ASSERT_TRUE(lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.is_ce());
++  ASSERT_FALSE(lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.is_sdu());
++  ASSERT_TRUE(lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.is_valid());
++  // The neighbouring reserved value stays reserved.
++  ASSERT_FALSE(lcid_dl_sch_t{45}.is_ce());
++  ASSERT_FALSE(lcid_dl_sch_t{45}.is_valid());
++}
++
++TEST(mac_dl_sch_pdu, mac_ce_slice_hints_followed_by_sdu_subheaders_are_read_back_by_the_ue_parser)
++{
++  std::vector<uint8_t> bytes(MAX_DL_PDU_LENGTH);
++  dl_sch_pdu           pdu(bytes);
++
++  // Three hints, as the scheduler sends them to a UE with three slices, then an SDU with an 8-bit L field, an SDU with a
++  // 16-bit L field, and padding.
++  const std::vector<slice_hint_ce_payload> hints = {{1, 4, 60}, {2, 5, 30}, {3, 6, 10}};
++  for (const auto& h : hints) {
++    pdu.add_slice_hint(h);
++  }
++  byte_buffer sdu_small;
++  for (unsigned i = 0; i != 100; ++i) {
++    ASSERT_TRUE(sdu_small.append(test_rng::uniform_int<uint8_t>()));
++  }
++  byte_buffer sdu_large;
++  for (unsigned i = 0; i != 300; ++i) {
++    ASSERT_TRUE(sdu_large.append(test_rng::uniform_int<uint8_t>()));
++  }
++  pdu.add_sdu(uint_to_lcid(4), sdu_small);
++  pdu.add_sdu(uint_to_lcid(5), sdu_large);
++  pdu.add_padding(20);
++  span<const uint8_t> result = pdu.get();
++
++  // Exact bytes: the hints occupy octets 0-11; the first SDU subheader follows with F=0 and L=100; the second one has F=1
++  // and a 16-bit L=300 (0x012C); the padding subheader is last.
++  ASSERT_EQ(result.size(), 12U + 2 + 100 + 3 + 300 + 20);
++  const std::vector<uint8_t> expected_head = {0x2E, 1, 4, 60, 0x2E, 2, 5, 30, 0x2E, 3, 6, 10, 0x04, 100};
++  ASSERT_EQ(std::vector<uint8_t>(result.begin(), result.begin() + expected_head.size()), expected_head);
++  const size_t second_sdu = 12 + 2 + 100;
++  ASSERT_EQ(result[second_sdu], 0x45); // F=1, LCID=5
++  ASSERT_EQ(result[second_sdu + 1], 0x01);
++  ASSERT_EQ(result[second_sdu + 2], 0x2C);
++  ASSERT_EQ(result[second_sdu + 3 + 300], 0x3F); // padding subheader
++  // The weight octets are never zero.
++  ASSERT_NE(result[3], 0);
++  ASSERT_NE(result[7], 0);
++  ASSERT_NE(result[11], 0);
++
++  // The UE parser reads back what was sent: three hints, then both SDUs, then the padding, with nothing malformed.
++  const ue_parsed_dl_pdu parsed = parse_like_the_ue(result);
++  ASSERT_FALSE(parsed.malformed);
++  ASSERT_TRUE(parsed.padding);
++  ASSERT_EQ(parsed.hints, hints);
++  ASSERT_EQ(parsed.sdus, (std::vector<std::pair<unsigned, unsigned>>{{4, 100}, {5, 300}}));
++}
++
++TEST_F(mac_dl_sch_assembler_tester, slice_hint_ces_and_sdu_correctly_assembled_from_the_scheduler_grant)
++{
++  // The scheduler places the pending CEs first, then the SDUs of one slice. Here: two hints and SRB1 data.
++  const std::vector<slice_hint_ce_payload> hints     = {{1, 4, 60}, {3, 6, 10}};
++  const unsigned                           ce_size   = 4;
++  const unsigned                           sdu_size  = test_rng::uniform_int<unsigned>(5, 200);
++  const unsigned                           tb_size   = 2 * ce_size + 2 + sdu_size + test_rng::uniform_int<unsigned>(1, 50);
++
++  dl_msg_tb_info tb_info;
++  for (const auto& h : hints) {
++    tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{lcid_dl_sch_t::SLICE_HINT, 3, h});
++  }
++  tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{LCID_SRB1, sdu_size});
++  auto result = this->dl_sch_enc.assemble_newtx_pdu(this->req.crnti, to_harq_id(0), 0, tb_info, tb_size);
++  ASSERT_EQ(result.get_buffer().size(), tb_size);
++
++  const ue_parsed_dl_pdu parsed = parse_like_the_ue(result.get_buffer());
++  ASSERT_FALSE(parsed.malformed);
++  ASSERT_TRUE(parsed.padding);
++  ASSERT_EQ(parsed.hints, hints);
++  ASSERT_EQ(parsed.sdus, (std::vector<std::pair<unsigned, unsigned>>{{1, sdu_size}}));
++  // First eight octets are the two hints, in the order they were scheduled.
++  const std::vector<uint8_t> expected_head = {0x2E, 1, 4, 60, 0x2E, 3, 6, 10};
++  ASSERT_EQ(std::vector<uint8_t>(result.get_buffer().begin(), result.get_buffer().begin() + 8), expected_head);
++}
+diff --git a/tests/unittests/scheduler/CMakeLists.txt b/tests/unittests/scheduler/CMakeLists.txt
+index 5d06f492..5619c3e2 100644
+--- a/tests/unittests/scheduler/CMakeLists.txt
++++ b/tests/unittests/scheduler/CMakeLists.txt
+@@ -39,6 +39,7 @@ add_executable(scheduler_test
+         scheduler_ta_cmd_test.cpp
+ 		scheduler_multi_cell_test.cpp
+ 		scheduler_multi_slice_test.cpp
++		scheduler_slice_tdm_test.cpp
+         scheduler_qos_test.cpp
+         scheduler_multi_grants_test.cpp
+         scheduler_multi_ue_test.cpp
+diff --git a/tests/unittests/scheduler/scheduler_slice_tdm_test.cpp b/tests/unittests/scheduler/scheduler_slice_tdm_test.cpp
+new file mode 100644
+index 00000000..5f25a10a
+--- /dev/null
++++ b/tests/unittests/scheduler/scheduler_slice_tdm_test.cpp
+@@ -0,0 +1,602 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++/// \file
++/// Tests of the credit-TDM network slicing mode through the whole MAC scheduler, with the testbed TDD pattern (5 DL
++/// slots, one special slot with 6 DL and 4 UL symbols, 4 UL slots, 30 kHz SCS) and three slices with the weights
++/// 60/30/10.
++
++#include "lib/scheduler/slicing/slice_tdm.h"
++#include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
++#include "tests/test_doubles/scheduler/scheduler_config_helper.h"
++#include "tests/unittests/scheduler/test_utils/scheduler_test_simulator.h"
++#include "ocudu/ran/du_types.h"
++#include "ocudu/scheduler/scheduler_feedback_handler.h"
++#include <algorithm>
++#include <array>
++#include <gtest/gtest.h>
++#include <map>
++#include <set>
++
++using namespace ocudu;
++
++namespace {
++
++s_nssai_t make_nssai(unsigned sst, unsigned sd)
++{
++  return s_nssai_t{slice_service_type{(uint8_t)sst}, slice_differentiator::create(sd).value()};
++}
++
++rrm_policy_member make_policy_member(unsigned sst, unsigned sd)
++{
++  return rrm_policy_member{plmn_identity::test_value(), make_nssai(sst, sd)};
++}
++
++/// One data bearer of a UE: its LCID, slice and logical channel group.
++struct test_bearer {
++  lcid_t    lcid;
++  s_nssai_t nssai;
++  unsigned  lcg;
++};
++
++/// The three slices of the testbed, in configuration order: sd 1 (60), sd 8 (30) and sd 3 (10).
++constexpr std::array<unsigned, 3> slice_sds{1, 8, 3};
++constexpr std::array<unsigned, 3> slice_weights{60, 30, 10};
++
++class slice_tdm_test_bench : public scheduler_test_simulator
++{
++protected:
++  static scheduler_expert_config make_expert_cfg(bool tdm, bool ul_work_conserving, bool dl_fixed_debit)
++  {
++    scheduler_expert_config cfg           = config_helpers::make_default_scheduler_expert_config();
++    cfg.ue.slice_tdm.enabled              = tdm;
++    cfg.ue.slice_tdm.ul_work_conserving   = ul_work_conserving;
++    cfg.ue.slice_tdm.dl_fixed_credit_debit = dl_fixed_debit;
++    cfg.ue.slice_tdm.hint_period          = std::chrono::milliseconds{10};
++    return cfg;
++  }
++
++  explicit slice_tdm_test_bench(bool tdm, bool ul_work_conserving = false, bool dl_fixed_debit = false) :
++    scheduler_test_simulator(make_expert_cfg(tdm, ul_work_conserving, dl_fixed_debit), 4, subcarrier_spacing::kHz30)
++  {
++    auto_uci = true;
++    auto_crc = true;
++
++    cell_config_builder_params params = cell_config_builder_profiles::create(duplex_mode::TDD);
++    // The testbed pattern: 5 DL slots, one special slot (6 DL and 4 UL symbols), 4 UL slots.
++    params.tdd_ul_dl_cfg_common = tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 5, 6, 4, 4}, std::nullopt};
++
++    auto cell_req = sched_config_helper::make_default_sched_cell_configuration_request(params);
++    for (unsigned i = 0; i != slice_sds.size(); ++i) {
++      slice_rrm_policy_config slice;
++      slice.rrc_member = make_policy_member(1, slice_sds[i]);
++      slice.rbs        = rrm_policy_ratio_rb_limits{0, MAX_NOF_PRBS};
++      slice.tdm_weight = slice_weights[i];
++      cell_req.rrm_policy_members.push_back(slice);
++    }
++    this->add_cell(cell_req);
++
++    ul_table = slice_tdm::make_frame_slot_table(cell_cfg().params.tdd_cfg, subcarrier_spacing::kHz30, true);
++    dl_table = slice_tdm::make_frame_slot_table(cell_cfg().params.tdd_cfg, subcarrier_spacing::kHz30, false);
++  }
++
++  rnti_t add_ue_with_bearers(unsigned ue_idx, const std::vector<test_bearer>& bearers)
++  {
++    std::vector<lcid_t> lcids;
++    for (const auto& b : bearers) {
++      lcids.push_back(b.lcid);
++    }
++    auto ue_cfg = sched_config_helper::create_default_sched_ue_creation_request(cell_cfg().params, lcids);
++    for (const auto& b : bearers) {
++      auto it = std::find_if(ue_cfg.cfg.lc_config_list->begin(),
++                             ue_cfg.cfg.lc_config_list->end(),
++                             [&b](const auto& l) { return l.lcid == b.lcid; });
++      it->rrm_policy.s_nssai = b.nssai;
++      it->lc_group           = uint_to_lcg_id(b.lcg);
++    }
++    ue_cfg.crnti    = to_rnti(0x4601 + ue_idx);
++    ue_cfg.ue_index = to_du_ue_index(ue_idx);
++    scheduler_test_simulator::add_ue(ue_cfg);
++
++    // Report a high CQI.
++    uci_indication uci;
++    uci.slot_rx    = next_slot_rx();
++    uci.cell_index = to_du_cell_index(0);
++    uci.ucis.resize(1);
++    uci.ucis[0].crnti    = ue_cfg.crnti;
++    uci.ucis[0].ue_index = ue_cfg.ue_index;
++    uci.ucis[0].pdu      = uci_indication::uci_pdu::uci_pucch_f2_or_f3_or_f4_pdu{
++             .csi = csi_report_data{.first_tb_wideband_cqi = 15, .valid = true}};
++    this->sched->handle_uci_indication(uci);
++    return ue_cfg.crnti;
++  }
++
++  /// One UE with the three testbed slices, one bearer (and one LCG) per slice: LCIDs 4, 5, 6 and LCGs 2, 3, 4.
++  rnti_t add_ss_ue(unsigned ue_idx)
++  {
++    return add_ue_with_bearers(ue_idx,
++                               {{uint_to_lcid(4), make_nssai(1, 1), 2},
++                                {uint_to_lcid(5), make_nssai(1, 8), 3},
++                                {uint_to_lcid(6), make_nssai(1, 3), 4}});
++  }
++
++  /// Slice index (0, 1, 2) of the data LCIDs 4, 5, 6 of an SS UE.
++  static unsigned ss_slice_of_lcid(lcid_t lcid) { return static_cast<unsigned>(lcid) - 4U; }
++
++  void push_ul_bsr(unsigned ue_idx, rnti_t rnti, const std::vector<unsigned>& lcgs)
++  {
++    ul_bsr_indication_message bsr{
++        to_du_cell_index(0), to_du_ue_index(ue_idx), rnti, bsr_format::LONG_BSR, ul_bsr_lcg_report_list{}};
++    for (unsigned lcg : lcgs) {
++      bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(lcg), 100000000});
++    }
++    this->push_bsr(bsr);
++  }
++
++  /// Index (0, 1, 2) of the slice that owns the UL slot, in the weights order 60/30/10, or -1.
++  int ul_owner(slot_point sl) const
++  {
++    const std::vector<uint8_t> w = {60, 30, 10};
++    return slice_tdm::slot_owner_index(sl.sfn(), sl.slot_index(), ul_table, w);
++  }
++
++  int dl_owner(slot_point sl) const
++  {
++    const std::vector<uint8_t> w = {60, 30, 10};
++    return slice_tdm::slot_owner_index(sl.sfn(), sl.slot_index(), dl_table, w);
++  }
++
++  /// Three-phase DL scenario for a UE with the three testbed slices, all with a DL buffer: (1) all slices have data, (2) only
++  /// slice 1 has data, (3) all slices have data again. Returns the DL new transmissions per slice of phases 2 and 3.
++  /// \remark The lone slice is picked without earning or paying credits (as in the reference gNB), so when the other
++  /// slices return the credits are those from before phase 2 and the split is 60/30/10 at once.
++  struct lone_slice_scenario_result {
++    std::array<unsigned, 3> lone;
++    std::array<unsigned, 3> resumed;
++  };
++  lone_slice_scenario_result run_lone_slice_scenario();
++
++  std::vector<uint8_t> ul_table;
++  std::vector<uint8_t> dl_table;
++};
++
++class slice_tdm_on_test : public slice_tdm_test_bench, public ::testing::Test
++{
++protected:
++  slice_tdm_on_test() : slice_tdm_test_bench(true) {}
++};
++
++class slice_tdm_off_test : public slice_tdm_test_bench, public ::testing::Test
++{
++protected:
++  slice_tdm_off_test() : slice_tdm_test_bench(false) {}
++};
++
++class slice_tdm_work_conserving_test : public slice_tdm_test_bench, public ::testing::Test
++{
++protected:
++  slice_tdm_work_conserving_test() : slice_tdm_test_bench(true, true) {}
++};
++
++class slice_tdm_fixed_debit_test : public slice_tdm_test_bench, public ::testing::Test
++{
++protected:
++  slice_tdm_fixed_debit_test() : slice_tdm_test_bench(true, false, true) {}
++};
++
++/// Counts the DL new transmissions of the UE per slice index (0, 1, 2) over a number of slots.
++std::array<unsigned, 3> count_dl_slots_per_slice(slice_tdm_test_bench& bench, rnti_t rnti, unsigned nof_slots)
++{
++  std::array<unsigned, 3> counts{};
++  for (unsigned i = 0; i != nof_slots; ++i) {
++    bench.run_slot();
++    for (const dl_msg_alloc& grant : bench.last_sched_result()->dl.ue_grants) {
++      if (grant.pdsch_cfg.rnti != rnti or not grant.pdsch_cfg.codewords[0].new_data) {
++        continue;
++      }
++      for (const dl_msg_lc_info& lc : grant.tb_list[0].lc_chs_to_sched) {
++        if (lc.lcid.is_sdu() and lc.lcid.to_lcid() >= LCID_MIN_DRB) {
++          ++counts[static_cast<unsigned>(lc.lcid.to_lcid()) - 4U];
++          break;
++        }
++      }
++    }
++  }
++  return counts;
++}
++
++slice_tdm_test_bench::lone_slice_scenario_result slice_tdm_test_bench::run_lone_slice_scenario()
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  auto         push = [this](unsigned lcid, unsigned bytes) {
++    this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(lcid), bytes});
++  };
++  for (unsigned lcid = 4; lcid != 7; ++lcid) {
++    push(lcid, 100000000);
++  }
++  // Phase 1: all three slices have data (warm-up).
++  count_dl_slots_per_slice(*this, rnti, 1200);
++
++  // Phase 2: only slice 1 has data, for much longer than the credits of the slices need to fall apart if they moved.
++  push(5, 0);
++  push(6, 0);
++  push(4, 100000000);
++  lone_slice_scenario_result res{};
++  res.lone = count_dl_slots_per_slice(*this, rnti, 2400);
++
++  // Phase 3: slices 2 and 3 have data again.
++  push(4, 100000000);
++  push(5, 100000000);
++  push(6, 100000000);
++  res.resumed = count_dl_slots_per_slice(*this, rnti, 600);
++  return res;
++}
++
++} // namespace
++
++/// One UE with three slices: each new PDSCH carries the logical channels of exactly one slice, the slices own the DL
++/// slots in the proportions 60/30/10, and the slice hints of the three slices are sent.
++TEST_F(slice_tdm_on_test, ss_ue_each_dl_slot_belongs_to_one_slice_in_proportion_to_the_weights)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  for (unsigned lcid = 4; lcid != 7; ++lcid) {
++    this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(lcid), 100000000});
++  }
++
++  std::array<unsigned, 3> slots_per_slice{};
++  unsigned                nof_mixed_tbs = 0;
++  std::vector<std::pair<unsigned, slice_hint_ce_payload>> hints; // (slot count since start, payload)
++  for (unsigned i = 0; i != 4000; ++i) {
++    run_slot();
++    for (const dl_msg_alloc& grant : last_sched_result()->dl.ue_grants) {
++      if (grant.pdsch_cfg.rnti != rnti or not grant.pdsch_cfg.codewords[0].new_data) {
++        continue;
++      }
++      std::set<unsigned> slices;
++      for (const dl_msg_lc_info& lc : grant.tb_list[0].lc_chs_to_sched) {
++        if (lc.lcid.is_sdu() and lc.lcid.to_lcid() >= LCID_MIN_DRB) {
++          slices.insert(ss_slice_of_lcid(lc.lcid.to_lcid()));
++        } else if (lc.lcid == lcid_dl_sch_t::SLICE_HINT) {
++          hints.emplace_back(i, std::get<slice_hint_ce_payload>(lc.ce_payload));
++        }
++      }
++      if (slices.size() > 1) {
++        ++nof_mixed_tbs;
++      }
++      if (slices.size() == 1) {
++        ++slots_per_slice[*slices.begin()];
++      }
++    }
++  }
++
++  // Hard isolation: no transport block carries the data of two slices.
++  ASSERT_EQ(nof_mixed_tbs, 0U);
++
++  const unsigned total = slots_per_slice[0] + slots_per_slice[1] + slots_per_slice[2];
++  ASSERT_GT(total, 1000U) << "the UE was hardly scheduled";
++  test_logger.info("DL new transmissions per slice: {} {} {} (total {})",
++                   slots_per_slice[0],
++                   slots_per_slice[1],
++                   slots_per_slice[2],
++                   total);
++  EXPECT_NEAR(static_cast<double>(slots_per_slice[0]) / total, 0.6, 0.03);
++  EXPECT_NEAR(static_cast<double>(slots_per_slice[1]) / total, 0.3, 0.03);
++  EXPECT_NEAR(static_cast<double>(slots_per_slice[2]) / total, 0.1, 0.03);
++
++  // The hints: slice 1 -> LCID 4, weight 60; slice 2 -> LCID 5, weight 30; slice 3 -> LCID 6, weight 10. They start right
++  // after the configuration is applied and repeat every 10 ms (20 slots), one round of three per period.
++  ASSERT_GE(hints.size(), 3U * 100U) << "expected about one round of hints per 10 ms over 2 s";
++  ASSERT_LT(hints.front().first, 40U) << "the first hint round must be sent right after the UE is configured";
++  const std::map<unsigned, slice_hint_ce_payload> expected = {
++      {1, {1, 4, 60}}, {2, {2, 5, 30}}, {3, {3, 6, 10}}};
++  for (const auto& h : hints) {
++    ASSERT_TRUE(expected.count(h.second.slice_id) != 0) << "unexpected slice id " << int(h.second.slice_id);
++    ASSERT_EQ(h.second, expected.at(h.second.slice_id));
++    ASSERT_GT(h.second.weight, 0);
++  }
++}
++
++/// The same UE, UL: with data in the slices 1 and 3 only, a new PUSCH is granted only in the slots that those slices own
++/// (all UL-capable slots except 16, 17, 18, which belong to slice 2) and the share follows the weights.
++TEST_F(slice_tdm_on_test, ss_ue_ul_grants_follow_the_shared_slot_owner_function)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  // BSR for the LCG of slice 1 (LCG 2) and of slice 3 (LCG 4) only.
++  this->push_ul_bsr(0, rnti, {2, 4});
++
++  std::array<unsigned, 3> grants_by_owner{};
++  std::array<unsigned, 3> owner_slots{};
++  for (unsigned i = 0; i != 4000; ++i) {
++    run_slot();
++    const slot_point sl = last_result_slot();
++    const int        owner = ul_owner(sl);
++    if (owner >= 0 and i > 100) {
++      ++owner_slots[owner];
++    }
++    for (const ul_sched_info& pusch : last_sched_result()->ul.puschs) {
++      if (pusch.pusch_cfg.rnti != rnti or not pusch.pusch_cfg.new_data) {
++        continue;
++      }
++      ASSERT_GE(owner, 0) << "PUSCH in a slot that is not UL capable";
++      ASSERT_NE(owner, 1) << "new PUSCH in a slot of the slice that has no data, slot " << fmt::format("{}", sl);
++      ++grants_by_owner[owner];
++    }
++  }
++
++  test_logger.info("UL new PUSCH per owner: {} {} {}; owner slots: {} {} {}",
++                   grants_by_owner[0],
++                   grants_by_owner[1],
++                   grants_by_owner[2],
++                   owner_slots[0],
++                   owner_slots[1],
++                   owner_slots[2]);
++  ASSERT_GT(grants_by_owner[0], 0U);
++  ASSERT_GT(grants_by_owner[2], 0U);
++  ASSERT_EQ(grants_by_owner[1], 0U);
++  // Slice 1 owns 6 of the 10 UL turns of a cycle, slice 3 owns 1: slice 1 gets several times more grants.
++  EXPECT_GT(grants_by_owner[0], 2 * grants_by_owner[2]);
++}
++
++/// With only the data of slice 3, the strict mode grants just the slots of slice 3 (the last UL slot of the frame).
++TEST_F(slice_tdm_on_test, ss_ue_ul_owner_or_nothing_when_only_the_small_slice_has_data)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  this->push_ul_bsr(0, rnti, {4});
++
++  unsigned grants = 0;
++  for (unsigned i = 0; i != 4000; ++i) {
++    run_slot();
++    for (const ul_sched_info& pusch : last_sched_result()->ul.puschs) {
++      if (pusch.pusch_cfg.rnti != rnti or not pusch.pusch_cfg.new_data) {
++        continue;
++      }
++      ASSERT_EQ(ul_owner(last_result_slot()), 2)
++          << "new PUSCH outside of the slots of slice 3, slot " << fmt::format("{}", last_result_slot());
++      ++grants;
++    }
++  }
++  ASSERT_GT(grants, 20U);
++}
++
++/// With the work-conserving option, a slot owned by an idle slice may be granted to the slice that has data.
++TEST_F(slice_tdm_work_conserving_test, ss_ue_ul_slots_of_an_idle_slice_are_given_to_a_busy_one)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  this->push_ul_bsr(0, rnti, {4});
++
++  unsigned grants_in_own_slots   = 0;
++  unsigned grants_in_other_slots = 0;
++  for (unsigned i = 0; i != 4000; ++i) {
++    run_slot();
++    for (const ul_sched_info& pusch : last_sched_result()->ul.puschs) {
++      if (pusch.pusch_cfg.rnti != rnti or not pusch.pusch_cfg.new_data) {
++        continue;
++      }
++      (ul_owner(last_result_slot()) == 2 ? grants_in_own_slots : grants_in_other_slots)++;
++    }
++  }
++  ASSERT_GT(grants_in_own_slots, 0U);
++  ASSERT_GT(grants_in_other_slots, grants_in_own_slots) << "idle slices' slots were not reused";
++}
++
++/// Several UEs with one slice each: a UE starts a new PDSCH or PUSCH only in the slots its slice owns in the cell-wide
++/// map (the DL ranking over DL-capable slots, the UL ranking over UL-capable slots).
++TEST_F(slice_tdm_on_test, ns_ues_transmit_only_in_the_slots_of_their_slice)
++{
++  std::array<rnti_t, 3> rntis;
++  for (unsigned k = 0; k != 3; ++k) {
++    rntis[k] = this->add_ue_with_bearers(k, {{uint_to_lcid(4), make_nssai(1, slice_sds[k]), 2}});
++    this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(k), uint_to_lcid(4), 100000000});
++    this->push_ul_bsr(k, rntis[k], {2});
++  }
++
++  std::array<unsigned, 3> dl_slots{};
++  std::array<unsigned, 3> ul_slots{};
++  for (unsigned i = 0; i != 4000; ++i) {
++    run_slot();
++    const slot_point sl = last_result_slot();
++    for (const dl_msg_alloc& grant : last_sched_result()->dl.ue_grants) {
++      if (not grant.pdsch_cfg.codewords[0].new_data) {
++        continue;
++      }
++      for (unsigned k = 0; k != 3; ++k) {
++        if (grant.pdsch_cfg.rnti == rntis[k]) {
++          ASSERT_EQ(dl_owner(sl), static_cast<int>(k)) << "UE of slice " << k << " got a new PDSCH in slot " << fmt::format("{}", sl);
++          ++dl_slots[k];
++        }
++      }
++    }
++    for (const ul_sched_info& pusch : last_sched_result()->ul.puschs) {
++      if (not pusch.pusch_cfg.new_data) {
++        continue;
++      }
++      for (unsigned k = 0; k != 3; ++k) {
++        if (pusch.pusch_cfg.rnti == rntis[k]) {
++          ASSERT_EQ(ul_owner(sl), static_cast<int>(k)) << "UE of slice " << k << " got a new PUSCH in slot " << fmt::format("{}", sl);
++          ++ul_slots[k];
++        }
++      }
++    }
++  }
++  test_logger.info("NS DL slots: {} {} {}; UL slots: {} {} {}",
++                   dl_slots[0],
++                   dl_slots[1],
++                   dl_slots[2],
++                   ul_slots[0],
++                   ul_slots[1],
++                   ul_slots[2]);
++  for (unsigned k = 0; k != 3; ++k) {
++    ASSERT_GT(dl_slots[k], 0U) << "UE of slice " << k;
++    ASSERT_GT(ul_slots[k], 0U) << "UE of slice " << k;
++  }
++  EXPECT_NEAR(static_cast<double>(dl_slots[0]) / dl_slots[1], 2.0, 0.4);
++}
++
++/// A single UE with a single slice is not gated: the map needs two slices held by single-slice UEs.
++TEST_F(slice_tdm_on_test, a_lone_single_slice_ue_is_not_gated)
++{
++  const rnti_t rnti = this->add_ue_with_bearers(0, {{uint_to_lcid(4), make_nssai(1, 3), 2}});
++  this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(4), 100000000});
++  unsigned nof_dl_tx = 0;
++  for (unsigned i = 0; i != 1000; ++i) {
++    run_slot();
++    for (const dl_msg_alloc& grant : last_sched_result()->dl.ue_grants) {
++      if (grant.pdsch_cfg.rnti == rnti and grant.pdsch_cfg.codewords[0].new_data) {
++        ++nof_dl_tx;
++      }
++    }
++  }
++  // 12 of every 20 slots can carry DL: the UE is served in most of them.
++  ASSERT_GT(nof_dl_tx, 400U);
++}
++
++/// With the mode off the scheduler behaves as before: no slice hint is ever sent.
++TEST_F(slice_tdm_off_test, no_slice_hint_is_sent_and_nothing_is_gated)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  for (unsigned lcid = 4; lcid != 7; ++lcid) {
++    this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(lcid), 100000000});
++  }
++  unsigned nof_dl_tx = 0;
++  for (unsigned i = 0; i != 2000; ++i) {
++    run_slot();
++    for (const dl_msg_alloc& grant : last_sched_result()->dl.ue_grants) {
++      if (grant.pdsch_cfg.rnti != rnti) {
++        continue;
++      }
++      for (const dl_msg_lc_info& lc : grant.tb_list[0].lc_chs_to_sched) {
++        ASSERT_FALSE(lc.lcid == lcid_dl_sch_t::SLICE_HINT);
++      }
++      if (grant.pdsch_cfg.codewords[0].new_data) {
++        ++nof_dl_tx;
++      }
++    }
++  }
++  ASSERT_GT(nof_dl_tx, 400U);
++}
++
++/// With only slices 1 (weight 60) and 3 (weight 10) holding DL data, the default credit rule splits the DL slots in
++/// proportion to the weights of the active slices (6:1) and nothing goes to slice 2.
++TEST_F(slice_tdm_on_test, ss_ue_dl_split_among_active_slices_is_proportional_to_their_weights)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(4), 100000000});
++  this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(6), 100000000});
++
++  const auto     counts = count_dl_slots_per_slice(*this, rnti, 4000);
++  const unsigned total  = counts[0] + counts[1] + counts[2];
++  test_logger.info("DL new transmissions, slices 1 and 3 active: {} {} {}", counts[0], counts[1], counts[2]);
++  ASSERT_GT(total, 1000U);
++  ASSERT_EQ(counts[1], 0U);
++  EXPECT_NEAR(static_cast<double>(counts[0]) / total, 6.0 / 7.0, 0.03);
++  EXPECT_NEAR(static_cast<double>(counts[2]) / total, 1.0 / 7.0, 0.03);
++}
++
++/// With the fixed debit of 100, as the reference gNB does, the same subset is split 3:1 instead.
++TEST_F(slice_tdm_fixed_debit_test, ss_ue_dl_split_among_active_slices_follows_the_fixed_debit_of_the_reference)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(4), 100000000});
++  this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(6), 100000000});
++
++  const auto     counts = count_dl_slots_per_slice(*this, rnti, 4000);
++  const unsigned total  = counts[0] + counts[1] + counts[2];
++  test_logger.info("DL new transmissions, slices 1 and 3 active, fixed debit: {} {} {}", counts[0], counts[1], counts[2]);
++  ASSERT_GT(total, 1000U);
++  ASSERT_EQ(counts[1], 0U);
++  EXPECT_NEAR(static_cast<double>(counts[0]) / total, 0.75, 0.03);
++  EXPECT_NEAR(static_cast<double>(counts[2]) / total, 0.25, 0.03);
++}
++
++/// With all three slices active and the weights adding up to 100 the two rules are the same.
++TEST_F(slice_tdm_fixed_debit_test, ss_ue_dl_all_slices_active_gives_the_weights_split_with_the_fixed_debit_too)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  for (unsigned lcid = 4; lcid != 7; ++lcid) {
++    this->push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), uint_to_lcid(lcid), 100000000});
++  }
++  const auto     counts = count_dl_slots_per_slice(*this, rnti, 4000);
++  const unsigned total  = counts[0] + counts[1] + counts[2];
++  ASSERT_GT(total, 1000U);
++  EXPECT_NEAR(static_cast<double>(counts[0]) / total, 0.6, 0.03);
++  EXPECT_NEAR(static_cast<double>(counts[1]) / total, 0.3, 0.03);
++  EXPECT_NEAR(static_cast<double>(counts[2]) / total, 0.1, 0.03);
++}
++
++/// Slices 1 and 2 are saturated and slice 3 has very little data: slice 3 must still get its turn in every frame. The UL
++/// grants of the other slices in flight carry data of other logical channel groups and must not be subtracted from the
++/// buffer of slice 3.
++TEST_F(slice_tdm_on_test, ss_ue_ul_small_slice_is_not_starved_by_the_grants_in_flight_of_other_slices)
++{
++  const rnti_t rnti = this->add_ss_ue(0);
++  ul_bsr_indication_message bsr{
++      to_du_cell_index(0), to_du_ue_index(0), rnti, bsr_format::LONG_BSR, ul_bsr_lcg_report_list{}};
++  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(2), 100000000});
++  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(3), 100000000});
++  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(4), 100});
++  this->push_bsr(bsr);
++
++  unsigned slice3_owner_slots = 0;
++  unsigned slice3_grants      = 0;
++  for (unsigned i = 0; i != 4000; ++i) {
++    run_slot();
++    const int owner = ul_owner(last_result_slot());
++    if (owner == 2 and i > 100) {
++      ++slice3_owner_slots;
++    }
++    for (const ul_sched_info& pusch : last_sched_result()->ul.puschs) {
++      if (pusch.pusch_cfg.rnti == rnti and pusch.pusch_cfg.new_data and owner == 2) {
++        ++slice3_grants;
++      }
++    }
++  }
++  test_logger.info("slice 3 owner slots {}, grants {}", slice3_owner_slots, slice3_grants);
++  ASSERT_GT(slice3_owner_slots, 100U);
++  EXPECT_GE(slice3_grants, (slice3_owner_slots * 9) / 10);
++}
++
++/// A slice that is alone with DL data for a long time must not lose its share when the other slices return. With the fixed
++/// debit of the reference (earn the weight, pay 100) the credit of a lone slice would fall by 40 per DL slot if it were
++/// charged like the others; the reference picks a lone slice without touching any credit, so the 60/30/10 split holds
++/// again from the first slot after the others return.
++TEST_F(slice_tdm_fixed_debit_test, ss_ue_dl_lone_slice_keeps_its_credit_and_the_split_resumes_at_once)
++{
++  const auto res = run_lone_slice_scenario();
++  test_logger.info("fixed debit: lone phase {} {} {}; resumed {} {} {}",
++                   res.lone[0],
++                   res.lone[1],
++                   res.lone[2],
++                   res.resumed[0],
++                   res.resumed[1],
++                   res.resumed[2]);
++  ASSERT_GT(res.lone[0], 1000U);
++  ASSERT_EQ(res.lone[1], 0U);
++  ASSERT_EQ(res.lone[2], 0U);
++  const unsigned total = res.resumed[0] + res.resumed[1] + res.resumed[2];
++  ASSERT_GT(total, 300U);
++  EXPECT_NEAR(static_cast<double>(res.resumed[0]) / total, 0.6, 0.06);
++  EXPECT_NEAR(static_cast<double>(res.resumed[1]) / total, 0.3, 0.06);
++  EXPECT_NEAR(static_cast<double>(res.resumed[2]) / total, 0.1, 0.05);
++}
++
++/// The same scenario with the default (proportional) rule, which nets to zero for a lone slice.
++TEST_F(slice_tdm_on_test, ss_ue_dl_lone_slice_then_all_slices_resume_the_weights_split_at_once)
++{
++  const auto res = run_lone_slice_scenario();
++  test_logger.info("default rule: lone phase {} {} {}; resumed {} {} {}",
++                   res.lone[0],
++                   res.lone[1],
++                   res.lone[2],
++                   res.resumed[0],
++                   res.resumed[1],
++                   res.resumed[2]);
++  ASSERT_GT(res.lone[0], 1000U);
++  ASSERT_EQ(res.lone[1], 0U);
++  ASSERT_EQ(res.lone[2], 0U);
++  const unsigned total = res.resumed[0] + res.resumed[1] + res.resumed[2];
++  ASSERT_GT(total, 300U);
++  EXPECT_NEAR(static_cast<double>(res.resumed[0]) / total, 0.6, 0.06);
++  EXPECT_NEAR(static_cast<double>(res.resumed[1]) / total, 0.3, 0.06);
++  EXPECT_NEAR(static_cast<double>(res.resumed[2]) / total, 0.1, 0.05);
++}
+diff --git a/tests/unittests/scheduler/slicing/CMakeLists.txt b/tests/unittests/scheduler/slicing/CMakeLists.txt
+index ba8719f8..b16e81aa 100644
+--- a/tests/unittests/scheduler/slicing/CMakeLists.txt
++++ b/tests/unittests/scheduler/slicing/CMakeLists.txt
+@@ -14,3 +14,15 @@ target_link_libraries(slice_scheduler_test
+         gtest_main
+ )
+ add_test(slice_scheduler_test slice_scheduler_test)
++
++add_executable(slice_tdm_test slice_tdm_test.cpp)
++target_link_libraries(slice_tdm_test
++        ocudu_sched
++        scheduler_test_utils
++        scheduler_test_suite
++        mac_configuration_helpers
++        sched_test_doubles
++        gtest
++        gtest_main
++)
++add_test(slice_tdm_test slice_tdm_test)
+diff --git a/tests/unittests/scheduler/slicing/reference/README.md b/tests/unittests/scheduler/slicing/reference/README.md
+new file mode 100644
+index 00000000..e89eb5c8
+--- /dev/null
++++ b/tests/unittests/scheduler/slicing/reference/README.md
+@@ -0,0 +1,7 @@
++# Reference hashes of the slot-owner function
++
++`slice_tdm_test.cpp` compares the production slot-owner function (`lib/scheduler/slicing/slice_tdm.cpp`) with 140 FNV-1a
++hashes of the owner sequences of the reference implementation. To regenerate or audit the table, run
++`OAI_TREE=<reference source tree> ./run_owner_hashes.sh` (add `--check` to compare it with the test): the script cuts the
++reference functions out of the source tree verbatim, compiles them with `owner_hashes_main.c` and prints the table lines.
++The patterns and weight sets of `owner_hashes_main.c` must stay in step with `make_pattern_cases()` and `weight_sets()` in the test.
+diff --git a/tests/unittests/scheduler/slicing/reference/owner_hashes_main.c b/tests/unittests/scheduler/slicing/reference/owner_hashes_main.c
+new file mode 100644
+index 00000000..c7135484
+--- /dev/null
++++ b/tests/unittests/scheduler/slicing/reference/owner_hashes_main.c
+@@ -0,0 +1,141 @@
++/* SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++ * SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++ *
++ * Prints, for several TDD/FDD patterns and weight sets, an FNV-1a hash of the slot-owner sequence of the REFERENCE
++ * implementation (every SFN 0..1023 and every slot of the frame, uplink and downlink). run_owner_hashes.sh extracts the
++ * reference functions (nr_ul_slice_index_for_slot, ul_slice_gcd, is_ul_slot, is_dl_slot, is_mixed_slot,
++ * get_slot_idx_in_period and the DL copy ns_dl_index_for_slot of the single-slice patch) verbatim from the reference source
++ * tree into verbatim_*.inc files next to this file's copy and compiles them with it, so nothing of the reference is stored
++ * in this repository. The type declarations below only give the extracted functions the types they use; the frame structure
++ * is filled with the bitmap loop of the reference's set_tdd_bmap_period().
++ *
++ * The patterns and the weight sets must stay in step with make_pattern_cases() and weight_sets() of slice_tdm_test.cpp. */
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++typedef uint32_t slot_t;
++typedef enum { FDD = 0, TDD = 1 } frame_type_t;
++#define MAX_NUM_SLOTS_ALLOWED 80
++enum slot_type { TDD_NR_DOWNLINK_SLOT, TDD_NR_UPLINK_SLOT, TDD_NR_MIXED_SLOT };
++typedef struct tdd_bitmap {
++  enum slot_type slot_type;
++  uint8_t        num_dl_symbols;
++  uint8_t        num_ul_symbols;
++} tdd_bitmap_t;
++typedef struct tdd_period_config_s {
++  tdd_bitmap_t tdd_slot_bitmap[MAX_NUM_SLOTS_ALLOWED];
++  uint8_t      num_dl_slots;
++  uint8_t      num_ul_slots;
++} tdd_period_config_t;
++typedef struct frame_structure_s {
++  tdd_period_config_t period_cfg;
++  int8_t              numb_slots_frame;
++  int8_t              numb_slots_period;
++  int8_t              numb_period_frame;
++  frame_type_t        frame_type;
++} frame_structure_t;
++
++bool is_mixed_slot(const slot_t slot, const frame_structure_t* fs);
++int  get_slot_idx_in_period(const int slot, const frame_structure_t* fs);
++
++#include "verbatim_idx.inc"
++#include "verbatim_tdd.inc"
++#include "verbatim_gcd.inc"
++#include "verbatim_ul.inc"
++#include "verbatim_ns_dl.inc"
++
++/* Bitmap loop of set_tdd_bmap_period(): DL slots, then the mixed slot (if it has any DL or UL symbol), then UL slots. */
++static int fill_period(tdd_period_config_t* pc,
++                       int                  n_dl_slot,
++                       int                  n_dl_symbols,
++                       int                  n_ul_slot,
++                       int                  n_ul_symbols,
++                       int                  curr_total_slot)
++{
++  const bool has_mixed_slot = (n_ul_symbols + n_dl_symbols) > 0;
++  int        total_slot     = has_mixed_slot ? n_dl_slot + n_ul_slot + 1 : n_dl_slot + n_ul_slot;
++  for (int i = 0; i < total_slot; i++) {
++    tdd_bitmap_t* bitmap = &pc->tdd_slot_bitmap[i + curr_total_slot];
++    if (i < n_dl_slot) {
++      bitmap->slot_type = TDD_NR_DOWNLINK_SLOT;
++    } else if ((i == n_dl_slot) && has_mixed_slot) {
++      bitmap->slot_type      = TDD_NR_MIXED_SLOT;
++      bitmap->num_dl_symbols = n_dl_symbols;
++      bitmap->num_ul_symbols = n_ul_symbols;
++    } else if (n_ul_slot) {
++      bitmap->slot_type = TDD_NR_UPLINK_SLOT;
++    }
++  }
++  return total_slot;
++}
++
++typedef struct {
++  const char* name;
++  int         mu;
++  int         fdd;
++  int         p1[5]; /* period slots, DL slots, DL symbols, UL slots, UL symbols */
++  int         has_p2;
++  int         p2[5];
++} pat_t;
++
++static const pat_t pats[] = {
++    {"testbed_5D_1S_4U_30kHz", 1, 0, {10, 5, 6, 4, 4}, 0, {0}},
++    {"DDDSU_30kHz", 1, 0, {5, 3, 6, 1, 4}, 0, {0}},
++    {"7D_3U_no_special_30kHz", 1, 0, {10, 7, 0, 3, 0}, 0, {0}},
++    {"6D_S0D8U_3U_30kHz", 1, 0, {10, 6, 0, 3, 8}, 0, {0}},
++    {"2D_1S_2U_15kHz", 0, 0, {5, 2, 6, 2, 4}, 0, {0}},
++    {"two_patterns_30kHz", 1, 0, {6, 3, 6, 2, 4}, 1, {4, 2, 0, 2, 0}},
++    {"fdd_30kHz", 1, 1, {0}, 0, {0}},
++};
++#define NPAT ((int)(sizeof(pats) / sizeof(pats[0])))
++
++static const uint8_t wsets[][4] = {{60, 30, 10, 0},
++                                   {1, 1, 0, 0},
++                                   {1, 1, 1, 0},
++                                   {5, 3, 2, 0},
++                                   {2, 1, 0, 0},
++                                   {255, 1, 0, 0},
++                                   {100, 100, 100, 0},
++                                   {7, 0, 0, 0},
++                                   {3, 0, 5, 0},
++                                   {10, 20, 30, 40}};
++static const int     wn[]     = {3, 2, 3, 3, 2, 2, 3, 1, 3, 4};
++#define NW ((int)(sizeof(wn) / sizeof(wn[0])))
++
++int main(void)
++{
++  for (int p = 0; p < NPAT; p++) {
++    frame_structure_t fs;
++    memset(&fs, 0, sizeof(fs));
++    fs.numb_slots_frame = 10 << pats[p].mu;
++    if (pats[p].fdd) {
++      fs.frame_type        = FDD;
++      fs.numb_slots_period = fs.numb_slots_frame;
++    } else {
++      fs.frame_type = TDD;
++      int n1        = fill_period(&fs.period_cfg, pats[p].p1[1], pats[p].p1[2], pats[p].p1[3], pats[p].p1[4], 0);
++      int n2        = 0;
++      if (pats[p].has_p2) {
++        n2 = fill_period(&fs.period_cfg, pats[p].p2[1], pats[p].p2[2], pats[p].p2[3], pats[p].p2[4], n1);
++      }
++      fs.numb_slots_period = n1 + n2;
++    }
++    for (int w = 0; w < NW; w++) {
++      for (int dir = 0; dir < 2; dir++) {
++        uint64_t h = 1469598103934665603ULL;
++        for (int sfn = 0; sfn < 1024; sfn++) {
++          for (int slot = 0; slot < fs.numb_slots_frame; slot++) {
++            int o = dir == 0 ? nr_ul_slice_index_for_slot(sfn, slot, &fs, wsets[w], wn[w])
++                             : ns_dl_index_for_slot(sfn, slot, &fs, wsets[w], wn[w]);
++            h ^= (uint64_t)(uint8_t)(o + 1);
++            h *= 1099511628211ULL;
++          }
++        }
++        printf("%s %s w%d 0x%016llxULL\n", pats[p].name, dir == 0 ? "UL" : "DL", w, (unsigned long long)h);
++      }
++    }
++  }
++  return 0;
++}
+diff --git a/tests/unittests/scheduler/slicing/reference/run_owner_hashes.sh b/tests/unittests/scheduler/slicing/reference/run_owner_hashes.sh
+new file mode 100755
+index 00000000..c20246b5
+--- /dev/null
++++ b/tests/unittests/scheduler/slicing/reference/run_owner_hashes.sh
+@@ -0,0 +1,50 @@
++#!/usr/bin/env bash
++# SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++#
++# Regenerates the owner-sequence hashes that slice_tdm_test.cpp compares the production slot-owner function with.
++# The hashes come from the reference implementation itself: its functions are cut out of the reference source tree
++# VERBATIM (nothing of it is stored in this repository), compiled with owner_hashes_main.c and run.
++#
++#   OAI_TREE=<openairinterface5g source tree with the slicing functions> ./run_owner_hashes.sh          # print the table
++#   OAI_TREE=<...> ./run_owner_hashes.sh --check                                                         # compare with the test
++#
++# Optional: OAI_PATCH_0004=<path of 0004-ns-tdm.patch>, the single-slice patch that holds the DL copy of the function
++# (default: $OAI_TREE/../../../app_layer/ns_ss/gnb_image/0004-ns-tdm.patch, the layout of the oai-slicing repository).
++# Needs a C compiler (gcc). The printed lines have the format of the table in slice_tdm_test.cpp.
++set -eu
++HERE=$(cd "$(dirname "$0")" && pwd)
++: "${OAI_TREE:?set OAI_TREE to the reference source tree (e.g. .../oai-slicing/ran/as-built/openairinterface5g)}"
++PATCH=${OAI_PATCH_0004:-$OAI_TREE/../../../app_layer/ns_ss/gnb_image/0004-ns-tdm.patch}
++COMMON=$OAI_TREE/openair2/LAYER2/NR_MAC_COMMON
++for f in "$COMMON/nr_mac_common.c" "$COMMON/nr_mac_common_tdd.c" "$OAI_TREE/common/utils/nr/nr_common.c" "$PATCH"; do
++    [ -f "$f" ] || { echo "missing reference file: $f" >&2; exit 2; }
++done
++W=$(mktemp -d)
++trap 'rm -rf "$W"' EXIT
++
++sed -n '/^static int ul_slice_gcd/,/^}/p' "$COMMON/nr_mac_common.c" > "$W/verbatim_gcd.inc"
++sed -n '/^int nr_ul_slice_index_for_slot/,/^}/p' "$COMMON/nr_mac_common.c" > "$W/verbatim_ul.inc"
++sed -n '/^bool is_ul_slot/,/^}/p;/^bool is_dl_slot/,/^}/p;/^bool is_mixed_slot/,/^}/p' "$COMMON/nr_mac_common_tdd.c" > "$W/verbatim_tdd.inc"
++sed -n '/^int get_slot_idx_in_period/,/^}/p' "$OAI_TREE/common/utils/nr/nr_common.c" > "$W/verbatim_idx.inc"
++sed -n 's/^+//p' "$PATCH" | sed -n '/^static int ns_gcd/,/^}/p;/^static int ns_dl_index_for_slot/,/^}/p' > "$W/verbatim_ns_dl.inc"
++for f in "$W"/verbatim_*.inc; do
++    [ -s "$f" ] || { echo "could not extract $(basename "$f") from the reference sources" >&2; exit 2; }
++done
++
++cp "$HERE/owner_hashes_main.c" "$W/"
++(cd "$W" && ${CC:-gcc} -O1 -Wall -o owner_hashes owner_hashes_main.c)
++"$W/owner_hashes" | awk '{printf "    {\"%s %s %s\", %s},\n", $1, $2, $3, $4}' > "$W/table.txt"
++
++if [ "${1:-}" = "--check" ]; then
++    grep -E '^    \{"[A-Za-z0-9_]+ (UL|DL) w[0-9]+", 0x[0-9a-f]+ULL\},$' "$HERE/../slice_tdm_test.cpp" > "$W/test_table.txt"
++    if diff -q "$W/table.txt" "$W/test_table.txt" > /dev/null; then
++        echo "OK: the $(wc -l < "$W/table.txt") hashes of slice_tdm_test.cpp are those of the reference functions"
++    else
++        echo "MISMATCH between the reference hashes (<) and slice_tdm_test.cpp (>):" >&2
++        diff "$W/table.txt" "$W/test_table.txt" >&2 || true
++        exit 1
++    fi
++else
++    cat "$W/table.txt"
++fi
+diff --git a/tests/unittests/scheduler/slicing/slice_tdm_test.cpp b/tests/unittests/scheduler/slicing/slice_tdm_test.cpp
+new file mode 100644
+index 00000000..fb9e0789
+--- /dev/null
++++ b/tests/unittests/scheduler/slicing/slice_tdm_test.cpp
+@@ -0,0 +1,561 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "lib/scheduler/slicing/slice_tdm.h"
++#include "lib/scheduler/slicing/slice_tdm_scheduler.h"
++#include "ocudu/ran/tdd/tdd_ul_dl_config.h"
++#include "fmt/format.h"
++#include <algorithm>
++#include <array>
++#include <gtest/gtest.h>
++#include <map>
++#include <optional>
++#include <string>
++#include <vector>
++
++using namespace ocudu;
++
++namespace {
++
++// ---------------------------------------------------------------------------------------------------------------------
++// Reference model of the UE and gNB side function that the credit-TDM mode reproduces.
++//
++// This is a straight C-style port of the frame structure helpers (set_tdd_bmap_period, is_ul_slot, is_dl_slot) and of
++// nr_ul_slice_index_for_slot() of the reference implementation that the UE runs. It is written independently of the
++// production code on purpose: the slot ownership must agree with it for every SFN and slot.
++// ---------------------------------------------------------------------------------------------------------------------
++
++enum class ref_slot_type { dl, ul, mixed };
++
++struct ref_slot_bitmap {
++  ref_slot_type slot_type    = ref_slot_type::dl;
++  int           num_dl_symbols = 0;
++  int           num_ul_symbols = 0;
++};
++
++struct ref_frame_structure {
++  bool                         tdd = true;
++  int                          numb_slots_frame  = 0;
++  int                          numb_slots_period = 0;
++  std::vector<ref_slot_bitmap> bitmap;
++};
++
++/// Same layout as set_tdd_bmap_period(): DL slots, then the mixed slot (if it has any DL or UL symbol), then UL slots.
++void ref_set_tdd_bmap_period(const tdd_ul_dl_pattern& p, std::vector<ref_slot_bitmap>& bm)
++{
++  const bool has_mixed_slot = (p.nof_ul_symbols + p.nof_dl_symbols) > 0;
++  const int  total_slot     = has_mixed_slot ? p.nof_dl_slots + p.nof_ul_slots + 1 : p.nof_dl_slots + p.nof_ul_slots;
++  for (int i = 0; i < total_slot; i++) {
++    ref_slot_bitmap b;
++    if (i < static_cast<int>(p.nof_dl_slots)) {
++      b.slot_type = ref_slot_type::dl;
++    } else if (i == static_cast<int>(p.nof_dl_slots) && has_mixed_slot) {
++      b.slot_type      = ref_slot_type::mixed;
++      b.num_dl_symbols = p.nof_dl_symbols;
++      b.num_ul_symbols = p.nof_ul_symbols;
++    } else {
++      b.slot_type = ref_slot_type::ul;
++    }
++    bm.push_back(b);
++  }
++}
++
++ref_frame_structure ref_make_tdd_frame_structure(int mu, const tdd_ul_dl_config_common& cfg)
++{
++  ref_frame_structure fs;
++  fs.tdd              = true;
++  fs.numb_slots_frame = 10 << mu;
++  ref_set_tdd_bmap_period(cfg.pattern1, fs.bitmap);
++  if (cfg.pattern2.has_value()) {
++    ref_set_tdd_bmap_period(*cfg.pattern2, fs.bitmap);
++  }
++  fs.numb_slots_period = static_cast<int>(fs.bitmap.size());
++  return fs;
++}
++
++ref_frame_structure ref_make_fdd_frame_structure(int mu)
++{
++  ref_frame_structure fs;
++  fs.tdd               = false;
++  fs.numb_slots_frame  = 10 << mu;
++  fs.numb_slots_period = fs.numb_slots_frame;
++  return fs;
++}
++
++bool ref_is_ul_slot(int slot, const ref_frame_structure& fs)
++{
++  if (!fs.tdd) {
++    return true;
++  }
++  const ref_slot_bitmap& b = fs.bitmap[slot % fs.numb_slots_period];
++  return (b.slot_type == ref_slot_type::mixed && b.num_ul_symbols) || b.slot_type == ref_slot_type::ul;
++}
++
++bool ref_is_dl_slot(int slot, const ref_frame_structure& fs)
++{
++  if (!fs.tdd) {
++    return true;
++  }
++  const ref_slot_bitmap& b = fs.bitmap[slot % fs.numb_slots_period];
++  return (b.slot_type == ref_slot_type::mixed && b.num_dl_symbols) || b.slot_type == ref_slot_type::dl;
++}
++
++int ref_gcd(int a, int b)
++{
++  while (b) {
++    int t = a % b;
++    a     = b;
++    b     = t;
++  }
++  return a > 0 ? a : 1;
++}
++
++/// Port of nr_ul_slice_index_for_slot() (uplink) and of its downlink copy, selected by \c ul.
++int ref_slice_index_for_slot(int frame, int slot, const ref_frame_structure& fs, const uint8_t* weights, int num, bool ul)
++{
++  if (num < 1 || fs.numb_slots_frame <= 0) {
++    return -1;
++  }
++
++  int rank = -1, k = 0;
++  for (int s = 0; s < fs.numb_slots_frame; s++) {
++    if (fs.tdd && !(ul ? ref_is_ul_slot(s, fs) : ref_is_dl_slot(s, fs))) {
++      continue;
++    }
++    if (s == slot) {
++      rank = k;
++    }
++    k++;
++  }
++  if (rank < 0 || k == 0) {
++    return -1;
++  }
++
++  int w[8];
++  int g = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    w[i] = weights[i] > 0 ? weights[i] : 1;
++    g    = ref_gcd(g > 0 ? g : w[i], w[i]);
++  }
++  int sumw = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    w[i] /= g;
++    sumw += w[i];
++  }
++  if (sumw <= 0) {
++    return -1;
++  }
++
++  uint32_t pos = ((uint32_t)frame * (uint32_t)k + (uint32_t)rank) % (uint32_t)sumw;
++  int      cum = 0;
++  for (int i = 0; i < num && i < 8; i++) {
++    cum += w[i];
++    if ((int)pos < cum) {
++      return i;
++    }
++  }
++  return num - 1;
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++
++struct pattern_case {
++  std::string                      name;
++  subcarrier_spacing               scs;
++  std::optional<tdd_ul_dl_config_common> tdd;
++};
++
++std::vector<pattern_case> make_pattern_cases()
++{
++  std::vector<pattern_case> cases;
++  // The testbed pattern: 5 DL slots, one special slot (6 DL / 4 UL symbols), 4 UL slots, 5 ms at 30 kHz.
++  cases.push_back({"testbed_5D_1S_4U_30kHz",
++                   subcarrier_spacing::kHz30,
++                   tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 5, 6, 4, 4}, std::nullopt}});
++  // DDDSU, 2.5 ms at 30 kHz: three DL slots, a special slot and one UL slot.
++  cases.push_back({"DDDSU_30kHz",
++                   subcarrier_spacing::kHz30,
++                   tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {5, 3, 6, 1, 4}, std::nullopt}});
++  // No special slot: 7 DL and 3 UL slots.
++  cases.push_back({"7D_3U_no_special_30kHz",
++                   subcarrier_spacing::kHz30,
++                   tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 7, 0, 3, 0}, std::nullopt}});
++  // A special slot that has only UL symbols.
++  cases.push_back({"6D_S0D8U_3U_30kHz",
++                   subcarrier_spacing::kHz30,
++                   tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 6, 0, 3, 8}, std::nullopt}});
++  // 15 kHz, 5 ms period: 2 DL, special, 2 UL.
++  cases.push_back({"2D_1S_2U_15kHz",
++                   subcarrier_spacing::kHz15,
++                   tdd_ul_dl_config_common{subcarrier_spacing::kHz15, {5, 2, 6, 2, 4}, std::nullopt}});
++  // Two patterns in one period.
++  cases.push_back({"two_patterns_30kHz",
++                   subcarrier_spacing::kHz30,
++                   tdd_ul_dl_config_common{subcarrier_spacing::kHz30,
++                                           tdd_ul_dl_pattern{6, 3, 6, 2, 4},
++                                           tdd_ul_dl_pattern{4, 2, 0, 2, 0}}});
++  // FDD: every slot carries both directions.
++  cases.push_back({"fdd_30kHz", subcarrier_spacing::kHz30, std::nullopt});
++  return cases;
++}
++
++std::vector<std::vector<uint8_t>> weight_sets()
++{
++  return {{60, 30, 10}, {1, 1}, {1, 1, 1}, {5, 3, 2}, {2, 1}, {255, 1}, {100, 100, 100}, {7}, {3, 0, 5}, {10, 20, 30, 40}};
++}
++
++/// FNV-1a hashes of the owner sequences (every SFN 0..1023 and every slot of the frame; one byte per slot, owner + 1)
++/// printed by a program that compiles the VERBATIM functions of the reference implementation (nr_ul_slice_index_for_slot,
++/// is_ul_slot, is_dl_slot, is_mixed_slot, get_slot_idx_in_period, the bitmap loop of set_tdd_bmap_period, and the DL copy
++/// ns_dl_index_for_slot of the single-slice patch), for the patterns of make_pattern_cases() and the weight sets of
++/// weight_sets(). They pin the production function to the reference code itself, not to a port of it.
++const std::map<std::string, uint64_t>& reference_owner_hashes()
++{
++  static const std::map<std::string, uint64_t> table = {
++    {"testbed_5D_1S_4U_30kHz UL w0", 0x1601e2adcb887383ULL},
++    {"testbed_5D_1S_4U_30kHz DL w0", 0xaed194d8197c46b9ULL},
++    {"testbed_5D_1S_4U_30kHz UL w1", 0x65cfef0ab469f383ULL},
++    {"testbed_5D_1S_4U_30kHz DL w1", 0xed32249786ddd383ULL},
++    {"testbed_5D_1S_4U_30kHz UL w2", 0x71ece1469011bcb2ULL},
++    {"testbed_5D_1S_4U_30kHz DL w2", 0x678d5912396d0383ULL},
++    {"testbed_5D_1S_4U_30kHz UL w3", 0x8fd077a7701abb83ULL},
++    {"testbed_5D_1S_4U_30kHz DL w3", 0xbb2611e03c0883acULL},
++    {"testbed_5D_1S_4U_30kHz UL w4", 0xca15653c46236188ULL},
++    {"testbed_5D_1S_4U_30kHz DL w4", 0x2c02a0f55c156383ULL},
++    {"testbed_5D_1S_4U_30kHz UL w5", 0x05cd8bab351db523ULL},
++    {"testbed_5D_1S_4U_30kHz DL w5", 0x927b51de7680a383ULL},
++    {"testbed_5D_1S_4U_30kHz UL w6", 0x71ece1469011bcb2ULL},
++    {"testbed_5D_1S_4U_30kHz DL w6", 0x678d5912396d0383ULL},
++    {"testbed_5D_1S_4U_30kHz UL w7", 0xe9894f603923e383ULL},
++    {"testbed_5D_1S_4U_30kHz DL w7", 0xbbc81895347e7383ULL},
++    {"testbed_5D_1S_4U_30kHz UL w8", 0x7e182f7892974eb7ULL},
++    {"testbed_5D_1S_4U_30kHz DL w8", 0x192952afa8dfcea0ULL},
++    {"testbed_5D_1S_4U_30kHz UL w9", 0x403e3bc6eb5df383ULL},
++    {"testbed_5D_1S_4U_30kHz DL w9", 0x39772d44bc1f6271ULL},
++    {"DDDSU_30kHz UL w0", 0x482cb19079c47694ULL},
++    {"DDDSU_30kHz DL w0", 0x35f20fd4acb96ca3ULL},
++    {"DDDSU_30kHz UL w1", 0x211d3302c1827383ULL},
++    {"DDDSU_30kHz DL w1", 0x274ccd94457f8383ULL},
++    {"DDDSU_30kHz UL w2", 0xc40e91d738658aacULL},
++    {"DDDSU_30kHz DL w2", 0x16002aa25ff84da6ULL},
++    {"DDDSU_30kHz UL w3", 0x5a9ef6ae278068a0ULL},
++    {"DDDSU_30kHz DL w3", 0x2b5693c8b8781203ULL},
++    {"DDDSU_30kHz UL w4", 0x7ee2131cfcc20dcbULL},
++    {"DDDSU_30kHz DL w4", 0x8df8273d33e91ed0ULL},
++    {"DDDSU_30kHz UL w5", 0x938517279558a383ULL},
++    {"DDDSU_30kHz DL w5", 0x1c569e32ef3be383ULL},
++    {"DDDSU_30kHz UL w6", 0xc40e91d738658aacULL},
++    {"DDDSU_30kHz DL w6", 0x16002aa25ff84da6ULL},
++    {"DDDSU_30kHz UL w7", 0xce90b9becb6b0383ULL},
++    {"DDDSU_30kHz DL w7", 0xd0c0f026b0d44383ULL},
++    {"DDDSU_30kHz UL w8", 0xb390a53a3f8c8527ULL},
++    {"DDDSU_30kHz DL w8", 0xe6ea615ecf53c242ULL},
++    {"DDDSU_30kHz UL w9", 0x8b9dc66336f57230ULL},
++    {"DDDSU_30kHz DL w9", 0x1d119d5762ce4ed1ULL},
++    {"7D_3U_no_special_30kHz UL w0", 0xebf2fc5ccb4f7ffbULL},
++    {"7D_3U_no_special_30kHz DL w0", 0xbd2e99b3b209eeeaULL},
++    {"7D_3U_no_special_30kHz UL w1", 0x4f03c1dac8cef383ULL},
++    {"7D_3U_no_special_30kHz DL w1", 0x90e0740bec1c4383ULL},
++    {"7D_3U_no_special_30kHz UL w2", 0xed11655fa3f5e383ULL},
++    {"7D_3U_no_special_30kHz DL w2", 0xe94873bd7cd24c40ULL},
++    {"7D_3U_no_special_30kHz UL w3", 0xd5b7e64e958ee3dbULL},
++    {"7D_3U_no_special_30kHz DL w3", 0x790241f213ed9125ULL},
++    {"7D_3U_no_special_30kHz UL w4", 0xfc58a3326cae8383ULL},
++    {"7D_3U_no_special_30kHz DL w4", 0xde35ee141e877633ULL},
++    {"7D_3U_no_special_30kHz UL w5", 0x1c06538c6f1762a3ULL},
++    {"7D_3U_no_special_30kHz DL w5", 0xa7baec0dd23d0b83ULL},
++    {"7D_3U_no_special_30kHz UL w6", 0xed11655fa3f5e383ULL},
++    {"7D_3U_no_special_30kHz DL w6", 0xe94873bd7cd24c40ULL},
++    {"7D_3U_no_special_30kHz UL w7", 0xf9047fcda1862383ULL},
++    {"7D_3U_no_special_30kHz DL w7", 0x33bcc1c2d6586383ULL},
++    {"7D_3U_no_special_30kHz UL w8", 0x94f4dc35d28aebeaULL},
++    {"7D_3U_no_special_30kHz DL w8", 0xd19f9b2df5fa1e6aULL},
++    {"7D_3U_no_special_30kHz UL w9", 0x79020fd6ceffa7dfULL},
++    {"7D_3U_no_special_30kHz DL w9", 0xa1b46cc09fb54b9dULL},
++    {"6D_S0D8U_3U_30kHz UL w0", 0x87b080b29857c08cULL},
++    {"6D_S0D8U_3U_30kHz DL w0", 0xaed194d8197c46b9ULL},
++    {"6D_S0D8U_3U_30kHz UL w1", 0x85f9036188202383ULL},
++    {"6D_S0D8U_3U_30kHz DL w1", 0xed32249786ddd383ULL},
++    {"6D_S0D8U_3U_30kHz UL w2", 0x8918882ceda81994ULL},
++    {"6D_S0D8U_3U_30kHz DL w2", 0x678d5912396d0383ULL},
++    {"6D_S0D8U_3U_30kHz UL w3", 0x67006df46654e928ULL},
++    {"6D_S0D8U_3U_30kHz DL w3", 0xbb2611e03c0883acULL},
++    {"6D_S0D8U_3U_30kHz UL w4", 0xaa8891c8432fe2e9ULL},
++    {"6D_S0D8U_3U_30kHz DL w4", 0x2c02a0f55c156383ULL},
++    {"6D_S0D8U_3U_30kHz UL w5", 0xe0429da23138a383ULL},
++    {"6D_S0D8U_3U_30kHz DL w5", 0x927b51de7680a383ULL},
++    {"6D_S0D8U_3U_30kHz UL w6", 0x8918882ceda81994ULL},
++    {"6D_S0D8U_3U_30kHz DL w6", 0x678d5912396d0383ULL},
++    {"6D_S0D8U_3U_30kHz UL w7", 0xe06cea47e1a56383ULL},
++    {"6D_S0D8U_3U_30kHz DL w7", 0xbbc81895347e7383ULL},
++    {"6D_S0D8U_3U_30kHz UL w8", 0xeeeef52a9e7b8405ULL},
++    {"6D_S0D8U_3U_30kHz DL w8", 0x192952afa8dfcea0ULL},
++    {"6D_S0D8U_3U_30kHz UL w9", 0x191cafdf24e7cd66ULL},
++    {"6D_S0D8U_3U_30kHz DL w9", 0x39772d44bc1f6271ULL},
++    {"2D_1S_2U_15kHz UL w0", 0x57983951911e2707ULL},
++    {"2D_1S_2U_15kHz DL w0", 0x2c79cef1b6a6bfa7ULL},
++    {"2D_1S_2U_15kHz UL w1", 0x54be657b24282b83ULL},
++    {"2D_1S_2U_15kHz DL w1", 0xf4504d102e336b83ULL},
++    {"2D_1S_2U_15kHz UL w2", 0x76eafab9d5618383ULL},
++    {"2D_1S_2U_15kHz DL w2", 0x01582db3196a8383ULL},
++    {"2D_1S_2U_15kHz UL w3", 0x7f10fb2f36199107ULL},
++    {"2D_1S_2U_15kHz DL w3", 0x80afaeb2e5e8b9a7ULL},
++    {"2D_1S_2U_15kHz UL w4", 0x12863ddb15edb383ULL},
++    {"2D_1S_2U_15kHz DL w4", 0x8b1eeb5b1e6e3383ULL},
++    {"2D_1S_2U_15kHz UL w5", 0x4a78e6e12c0e5383ULL},
++    {"2D_1S_2U_15kHz DL w5", 0xdea88f34d787d383ULL},
++    {"2D_1S_2U_15kHz UL w6", 0x76eafab9d5618383ULL},
++    {"2D_1S_2U_15kHz DL w6", 0x01582db3196a8383ULL},
++    {"2D_1S_2U_15kHz UL w7", 0x2fb38712f8bd5b83ULL},
++    {"2D_1S_2U_15kHz DL w7", 0xa6abf90be3a81b83ULL},
++    {"2D_1S_2U_15kHz UL w8", 0xbc1817127dbe5120ULL},
++    {"2D_1S_2U_15kHz DL w8", 0xb12933e9f5d3a8a8ULL},
++    {"2D_1S_2U_15kHz UL w9", 0x11f59ee1339dc113ULL},
++    {"2D_1S_2U_15kHz DL w9", 0x47217d0916c70f93ULL},
++    {"two_patterns_30kHz UL w0", 0x2b75022f6d5cb383ULL},
++    {"two_patterns_30kHz DL w0", 0x7e7ef480687de941ULL},
++    {"two_patterns_30kHz UL w1", 0x105d1ddf9e843383ULL},
++    {"two_patterns_30kHz DL w1", 0x263a7f3440f05383ULL},
++    {"two_patterns_30kHz UL w2", 0x27d99e540a278042ULL},
++    {"two_patterns_30kHz DL w2", 0x55f230a73acb4383ULL},
++    {"two_patterns_30kHz UL w3", 0x8ad7eab593a93b83ULL},
++    {"two_patterns_30kHz DL w3", 0xb2866bf872bf020cULL},
++    {"two_patterns_30kHz UL w4", 0xd5850f2d45d102e8ULL},
++    {"two_patterns_30kHz DL w4", 0x7df074f512d2a383ULL},
++    {"two_patterns_30kHz UL w5", 0xf6f0e7a1b90a23a3ULL},
++    {"two_patterns_30kHz DL w5", 0x2e89cf636849a383ULL},
++    {"two_patterns_30kHz UL w6", 0x27d99e540a278042ULL},
++    {"two_patterns_30kHz DL w6", 0x55f230a73acb4383ULL},
++    {"two_patterns_30kHz UL w7", 0xc8418f0b0c32e383ULL},
++    {"two_patterns_30kHz DL w7", 0xa65734b8f71ff383ULL},
++    {"two_patterns_30kHz UL w8", 0x0b4fb92845f1c92fULL},
++    {"two_patterns_30kHz DL w8", 0xe6d881be4017ece0ULL},
++    {"two_patterns_30kHz UL w9", 0xafa7646622f8b383ULL},
++    {"two_patterns_30kHz DL w9", 0xedf120a6b5ff5889ULL},
++    {"fdd_30kHz UL w0", 0xdbcc92511534c383ULL},
++    {"fdd_30kHz DL w0", 0xdbcc92511534c383ULL},
++    {"fdd_30kHz UL w1", 0xf484a1e19ba07383ULL},
++    {"fdd_30kHz DL w1", 0xf484a1e19ba07383ULL},
++    {"fdd_30kHz UL w2", 0xc528365b5ff1a97cULL},
++    {"fdd_30kHz DL w2", 0xc528365b5ff1a97cULL},
++    {"fdd_30kHz UL w3", 0x256e3c41376f4383ULL},
++    {"fdd_30kHz DL w3", 0x256e3c41376f4383ULL},
++    {"fdd_30kHz UL w4", 0x83aa5d9df59de721ULL},
++    {"fdd_30kHz DL w4", 0x83aa5d9df59de721ULL},
++    {"fdd_30kHz UL w5", 0x73228b1d8e58a383ULL},
++    {"fdd_30kHz DL w5", 0x73228b1d8e58a383ULL},
++    {"fdd_30kHz UL w6", 0xc528365b5ff1a97cULL},
++    {"fdd_30kHz DL w6", 0xc528365b5ff1a97cULL},
++    {"fdd_30kHz UL w7", 0x22ef048b58331383ULL},
++    {"fdd_30kHz DL w7", 0x22ef048b58331383ULL},
++    {"fdd_30kHz UL w8", 0xd59c600f17b1d72fULL},
++    {"fdd_30kHz DL w8", 0xd59c600f17b1d72fULL},
++    {"fdd_30kHz UL w9", 0xa1504faf2de7e383ULL},
++    {"fdd_30kHz DL w9", 0xa1504faf2de7e383ULL},
++  };
++  return table;
++}
++
++uint64_t fnv1a_owner_hash(const std::vector<uint8_t>& table, const std::vector<uint8_t>& w)
++{
++  uint64_t h = 1469598103934665603ULL;
++  for (unsigned sfn = 0; sfn != 1024; ++sfn) {
++    for (unsigned slot = 0; slot != table.size(); ++slot) {
++      const int owner = slice_tdm::slot_owner_index(sfn, slot, table, w);
++      h ^= static_cast<uint64_t>(static_cast<uint8_t>(owner + 1));
++      h *= 1099511628211ULL;
++    }
++  }
++  return h;
++}
++
++} // namespace
++
++TEST(slice_tdm_slot_owner_test, matches_the_verbatim_reference_functions_by_hash)
++{
++  unsigned nof_checked = 0;
++  for (const pattern_case& pc : make_pattern_cases()) {
++    const auto sets = weight_sets();
++    for (unsigned w = 0; w != sets.size(); ++w) {
++      for (bool ul : {true, false}) {
++        const std::string key = fmt::format("{} {} w{}", pc.name, ul ? "UL" : "DL", w);
++        ASSERT_EQ(reference_owner_hashes().count(key), 1U) << key;
++        const std::vector<uint8_t> table = slice_tdm::make_frame_slot_table(pc.tdd, pc.scs, ul);
++        ASSERT_EQ(fnv1a_owner_hash(table, sets[w]), reference_owner_hashes().at(key)) << key;
++        ++nof_checked;
++      }
++    }
++  }
++  ASSERT_EQ(nof_checked, reference_owner_hashes().size());
++}
++
++/// The slot ownership of the production code must be identical to the reference function, for every SFN and slot, for
++/// the testbed TDD pattern and for several other patterns, in uplink and downlink, for several weight sets.
++TEST(slice_tdm_slot_owner_test, matches_the_reference_function_for_all_sfns_and_slots)
++{
++  for (const pattern_case& pc : make_pattern_cases()) {
++    const int                 mu = to_numerology_value(pc.scs);
++    const ref_frame_structure fs = pc.tdd.has_value() ? ref_make_tdd_frame_structure(mu, *pc.tdd)
++                                                      : ref_make_fdd_frame_structure(mu);
++    for (bool ul : {true, false}) {
++      const std::vector<uint8_t> table = slice_tdm::make_frame_slot_table(pc.tdd, pc.scs, ul);
++      ASSERT_EQ(table.size(), static_cast<size_t>(fs.numb_slots_frame)) << pc.name;
++      for (int s = 0; s != fs.numb_slots_frame; ++s) {
++        ASSERT_EQ(table[s] != 0, ul ? ref_is_ul_slot(s, fs) : ref_is_dl_slot(s, fs))
++            << pc.name << (ul ? " UL" : " DL") << " slot " << s;
++      }
++
++      for (const std::vector<uint8_t>& w : weight_sets()) {
++        for (unsigned sfn = 0; sfn != 1024; ++sfn) {
++          for (int slot = 0; slot != fs.numb_slots_frame; ++slot) {
++            const int expected = ref_slice_index_for_slot(sfn, slot, fs, w.data(), w.size(), ul);
++            const int actual   = slice_tdm::slot_owner_index(sfn, slot, table, w);
++            ASSERT_EQ(actual, expected) << pc.name << (ul ? " UL" : " DL") << " sfn=" << sfn << " slot=" << slot
++                                        << " nof_weights=" << w.size() << " w0=" << int(w[0]);
++          }
++        }
++      }
++    }
++  }
++}
++
++/// Golden table for the testbed pattern with the 60/30/10 policy. The UL-capable slots of a frame are the special slot
++/// (5) and the UL slots (6-9), twice per frame, so 10 per frame, and the cycle of the reduced weights 6/3/1 is 10 long:
++/// every frame is the same and the owner follows the rank of the slot. The special slot counts as UL-capable because the
++/// UE counts it too.
++TEST(slice_tdm_slot_owner_test, testbed_pattern_60_30_10_uplink_golden_table)
++{
++  const std::optional<tdd_ul_dl_config_common> tdd = tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 5, 6, 4, 4}, std::nullopt};
++  const std::vector<uint8_t> ul = slice_tdm::make_frame_slot_table(tdd, subcarrier_spacing::kHz30, true);
++  const std::vector<uint8_t> w  = {60, 30, 10};
++
++  // Slots of a 20-slot frame: 0-4 DL, 5 special, 6-9 UL, 10-14 DL, 15 special, 16-19 UL.
++  const std::vector<int> expected_owner = {-1, -1, -1, -1, -1, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, 0, 1, 1, 1, 2};
++  for (unsigned sfn : {0U, 1U, 2U, 3U, 511U, 1023U}) {
++    for (unsigned slot = 0; slot != 20; ++slot) {
++      ASSERT_EQ(slice_tdm::slot_owner_index(sfn, slot, ul, w), expected_owner[slot]) << "sfn=" << sfn << " slot=" << slot;
++    }
++  }
++
++  // 1/1: the ten UL-capable slots alternate between the two slices.
++  const std::vector<uint8_t> w11 = {1, 1};
++  const std::vector<int>     expected_11 = {-1, -1, -1, -1, -1, 0, 1, 0, 1, 0, -1, -1, -1, -1, -1, 1, 0, 1, 0, 1};
++  for (unsigned sfn : {0U, 1U, 1023U}) {
++    for (unsigned slot = 0; slot != 20; ++slot) {
++      ASSERT_EQ(slice_tdm::slot_owner_index(sfn, slot, ul, w11), expected_11[slot]) << "sfn=" << sfn << " slot=" << slot;
++    }
++  }
++}
++
++/// Downlink ranking used for the cell-wide map of single-slice UEs: the testbed has 12 DL-capable slots per frame (the
++/// special slot has DL symbols), so with 6/3/1 the cycle of 10 slides by 2 at every frame.
++TEST(slice_tdm_slot_owner_test, testbed_pattern_60_30_10_downlink_cycle_slides_by_frame)
++{
++  const std::optional<tdd_ul_dl_config_common> tdd = tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 5, 6, 4, 4}, std::nullopt};
++  const std::vector<uint8_t> dl = slice_tdm::make_frame_slot_table(tdd, subcarrier_spacing::kHz30, false);
++  const std::vector<uint8_t> w  = {60, 30, 10};
++  ASSERT_EQ(std::count(dl.begin(), dl.end(), 1), 12);
++
++  // Frame 0: ranks 0..11 map to positions 0..9, 0, 1 -> slices 0 x6, 1 x3, 2 x1, then 0, 0.
++  // The DL-capable slots of frame 0 are 0-5 (ranks 0-5) and 10-15 (ranks 6-11).
++  const int expected_rank_owner_f0[12] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 0, 0};
++  unsigned  rank                       = 0;
++  for (unsigned slot = 0; slot != 20; ++slot) {
++    const int owner = slice_tdm::slot_owner_index(0, slot, dl, w);
++    if (dl[slot] == 0) {
++      ASSERT_EQ(owner, -1) << "slot " << slot;
++    } else {
++      ASSERT_EQ(owner, expected_rank_owner_f0[rank]) << "slot " << slot;
++      ++rank;
++    }
++  }
++
++  // Frame 1 starts at position 12 % 10 = 2.
++  const int expected_rank_owner_f1[12] = {0, 0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 0};
++  rank                                 = 0;
++  for (unsigned slot = 0; slot != 20; ++slot) {
++    if (dl[slot] == 0) {
++      continue;
++    }
++    ASSERT_EQ(slice_tdm::slot_owner_index(1, slot, dl, w), expected_rank_owner_f1[rank]) << "slot " << slot;
++    ++rank;
++  }
++}
++
++/// Over a long window the number of UL slots owned by each slice follows the weights, for any TDD pattern.
++TEST(slice_tdm_slot_owner_test, shares_follow_the_weights)
++{
++  for (const pattern_case& pc : make_pattern_cases()) {
++    const std::vector<uint8_t> ul = slice_tdm::make_frame_slot_table(pc.tdd, pc.scs, true);
++    const std::vector<uint8_t> w  = {60, 30, 10};
++    std::array<unsigned, 3>    counts{};
++    unsigned                   total = 0;
++    for (unsigned sfn = 0; sfn != 1000; ++sfn) {
++      for (unsigned slot = 0; slot != ul.size(); ++slot) {
++        const int owner = slice_tdm::slot_owner_index(sfn, slot, ul, w);
++        if (owner >= 0) {
++          ++counts[owner];
++          ++total;
++        }
++      }
++    }
++    ASSERT_GT(total, 0U) << pc.name;
++    EXPECT_NEAR(static_cast<double>(counts[0]) / total, 0.6, 0.02) << pc.name;
++    EXPECT_NEAR(static_cast<double>(counts[1]) / total, 0.3, 0.02) << pc.name;
++    EXPECT_NEAR(static_cast<double>(counts[2]) / total, 0.1, 0.02) << pc.name;
++  }
++}
++
++TEST(slice_tdm_slot_owner_test, weights_are_reduced_by_their_gcd_and_degenerate_inputs_are_rejected)
++{
++  const std::optional<tdd_ul_dl_config_common> tdd = tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 5, 6, 4, 4}, std::nullopt};
++  const std::vector<uint8_t> ul = slice_tdm::make_frame_slot_table(tdd, subcarrier_spacing::kHz30, true);
++
++  // 60/30/10 and 6/3/1 give the same owners.
++  for (unsigned sfn = 0; sfn != 50; ++sfn) {
++    for (unsigned slot = 0; slot != 20; ++slot) {
++      ASSERT_EQ(slice_tdm::slot_owner_index(sfn, slot, ul, std::vector<uint8_t>{60, 30, 10}),
++                slice_tdm::slot_owner_index(sfn, slot, ul, std::vector<uint8_t>{6, 3, 1}));
++    }
++  }
++  // A DL slot and a table without capable slots have no owner; neither does an empty weight list.
++  ASSERT_EQ(slice_tdm::slot_owner_index(0, 0, ul, std::vector<uint8_t>{1, 1}), -1);
++  ASSERT_EQ(slice_tdm::slot_owner_index(0, 6, std::vector<uint8_t>(20, 0), std::vector<uint8_t>{1, 1}), -1);
++  ASSERT_EQ(slice_tdm::slot_owner_index(0, 6, ul, std::vector<uint8_t>{}), -1);
++  // A single slice owns every capable slot.
++  ASSERT_EQ(slice_tdm::slot_owner_index(7, 9, ul, std::vector<uint8_t>{42}), 0);
++
++  ASSERT_EQ(slice_tdm::gcd(60, 30), 30U);
++  ASSERT_EQ(slice_tdm::gcd(0, 0), 1U);
++  ASSERT_EQ(slice_tdm::to_weight(0), 1);
++  ASSERT_EQ(slice_tdm::to_weight(60), 60);
++  ASSERT_EQ(slice_tdm::to_weight(1000), 255);
++}
++
++TEST(slice_tdm_slot_owner_test, frame_slot_tables_of_the_testbed_pattern)
++{
++  const std::optional<tdd_ul_dl_config_common> tdd = tdd_ul_dl_config_common{subcarrier_spacing::kHz30, {10, 5, 6, 4, 4}, std::nullopt};
++  const std::vector<uint8_t> ul = slice_tdm::make_frame_slot_table(tdd, subcarrier_spacing::kHz30, true);
++  const std::vector<uint8_t> dl = slice_tdm::make_frame_slot_table(tdd, subcarrier_spacing::kHz30, false);
++  ASSERT_EQ(ul.size(), 20U);
++  ASSERT_EQ(dl.size(), 20U);
++  const std::vector<uint8_t> expected_ul = {0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
++  const std::vector<uint8_t> expected_dl = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0};
++  ASSERT_EQ(ul, expected_ul);
++  ASSERT_EQ(dl, expected_dl);
++
++  // 15 kHz FDD frame has 10 slots.
++  ASSERT_EQ(slice_tdm::make_frame_slot_table(std::nullopt, subcarrier_spacing::kHz15, true), std::vector<uint8_t>(10, 1));
++}
++
++TEST(slice_tdm_hint_id_test, slice_hint_ids_are_one_based_in_configuration_order)
++{
++  // RAN slice 0 is the SRB slice and RAN slice 1 the default DRB slice; the configured slices start at 2.
++  ASSERT_FALSE(slice_tdm_scheduler::is_tdm_slice(SRB_RAN_SLICE_ID));
++  ASSERT_FALSE(slice_tdm_scheduler::is_tdm_slice(DEFAULT_DRB_RAN_SLICE_ID));
++  ASSERT_TRUE(slice_tdm_scheduler::is_tdm_slice(ran_slice_id_t{2}));
++  ASSERT_EQ(slice_tdm_scheduler::to_hint_slice_id(ran_slice_id_t{2}), 1);
++  ASSERT_EQ(slice_tdm_scheduler::to_hint_slice_id(ran_slice_id_t{3}), 2);
++  ASSERT_EQ(slice_tdm_scheduler::to_hint_slice_id(ran_slice_id_t{4}), 3);
++}
+diff --git a/tests/unittests/scheduler/ue_context/logical_channel_system_test.cpp b/tests/unittests/scheduler/ue_context/logical_channel_system_test.cpp
+index 87056a73..74680bc2 100644
+--- a/tests/unittests/scheduler/ue_context/logical_channel_system_test.cpp
++++ b/tests/unittests/scheduler/ue_context/logical_channel_system_test.cpp
+@@ -67,6 +67,8 @@ TEST(mac_ce_size_test, derivation_of_mac_ce_size)
+   ASSERT_EQ(lcid_dl_sch_t{lcid_dl_sch_t::LONG_DRX_CMD}.sizeof_ce(), 0);
+   ASSERT_EQ(lcid_dl_sch_t{lcid_dl_sch_t::SCELL_ACTIV_1_OCTET}.sizeof_ce(), 1);
+   ASSERT_EQ(lcid_dl_sch_t{lcid_dl_sch_t::SCELL_ACTIV_4_OCTET}.sizeof_ce(), 4);
++  // Local slice hint CE (not in TS 38.321): 3 octets, on the reserved LCID 46.
++  ASSERT_EQ(lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.sizeof_ce(), 3);
+ }
+ 
+ /// Battery of tests to ensure the logical consistency of the ue_dl_logical_channel_repository state.
+@@ -332,6 +334,44 @@ TEST_F(single_ue_dl_logical_channel_system_test, mac_ce_indication_updates_tx_pe
+             lcid_dl_sch_t{lcid_dl_sch_t::TA_CMD}.sizeof_ce() + FIXED_SIZED_MAC_CE_SUBHEADER_SIZE);
+ }
+ 
++TEST_F(single_ue_dl_logical_channel_system_test, slice_hint_ces_are_kept_once_per_slice_and_scheduled_in_order)
++{
++  auto hint = [](uint8_t slice_id, uint8_t lcid, uint8_t weight) {
++    return logical_channel_system::mac_ce_info{.ce_lcid    = lcid_dl_sch_t::SLICE_HINT,
++                                               .ce_payload = slice_hint_ce_payload{slice_id, lcid, weight}};
++  };
++  const unsigned ce_bytes = lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.sizeof_ce() + FIXED_SIZED_MAC_CE_SUBHEADER_SIZE;
++
++  ue_lchs.handle_mac_ce_indication(hint(1, 4, 60));
++  ue_lchs.handle_mac_ce_indication(hint(2, 5, 30));
++  // A newer hint for slice 1 replaces the pending one instead of queueing a second CE.
++  ue_lchs.handle_mac_ce_indication(hint(1, 4, 50));
++  ASSERT_TRUE(ue_lchs.has_pending_ces());
++  ASSERT_EQ(ue_lchs.pending_ce_bytes(), 2 * ce_bytes);
++  assert_ue_lch_valid(ue_lchs);
++
++  // The CEs are scheduled in the order of arrival, 4 octets each including the subheader.
++  dl_msg_lc_info subpdu;
++  ASSERT_EQ(ue_lchs.allocate_mac_ce(subpdu, 100), ce_bytes);
++  ASSERT_EQ(subpdu.lcid, lcid_dl_sch_t::SLICE_HINT);
++  ASSERT_EQ(subpdu.sched_bytes, 3U);
++  ASSERT_EQ(std::get<slice_hint_ce_payload>(subpdu.ce_payload), (slice_hint_ce_payload{1, 4, 50}));
++
++  // A TB without room for the next CE leaves it pending.
++  ASSERT_EQ(ue_lchs.allocate_mac_ce(subpdu, ce_bytes - 1), 0U);
++  ASSERT_TRUE(ue_lchs.has_pending_ces());
++
++  ASSERT_EQ(ue_lchs.allocate_mac_ce(subpdu, 100), ce_bytes);
++  ASSERT_EQ(std::get<slice_hint_ce_payload>(subpdu.ce_payload), (slice_hint_ce_payload{2, 5, 30}));
++  ASSERT_FALSE(ue_lchs.has_pending_ces());
++  ASSERT_EQ(ue_lchs.pending_ce_bytes(), 0U);
++  assert_ue_lch_valid(ue_lchs);
++
++  // Once sent, the same slice can be queued again.
++  ue_lchs.handle_mac_ce_indication(hint(1, 4, 50));
++  ASSERT_EQ(ue_lchs.pending_ce_bytes(), ce_bytes);
++}
++
+ TEST_F(single_ue_dl_logical_channel_system_test, no_mac_subpdus_scheduled_if_no_bytes_pending)
+ {
+   dl_msg_lc_info subpdu;
+@@ -368,6 +408,38 @@ TEST_F(single_ue_dl_logical_channel_system_test, mac_ce_is_scheduled_if_tb_has_s
+   }
+ }
+ 
++TEST_F(single_ue_dl_logical_channel_system_test, slice_hint_ces_leave_one_subpdu_for_dl_data)
++{
++  auto hint = [](uint8_t slice_id, uint8_t lcid, uint8_t weight) {
++    return logical_channel_system::mac_ce_info{.ce_lcid    = lcid_dl_sch_t::SLICE_HINT,
++                                               .ce_payload = slice_hint_ce_payload{slice_id, lcid, weight}};
++  };
++  const unsigned ce_bytes = lcid_dl_sch_t{lcid_dl_sch_t::SLICE_HINT}.sizeof_ce() + FIXED_SIZED_MAC_CE_SUBHEADER_SIZE;
++  const unsigned tbs      = 5000;
++
++  // Five slices: without DL data the hint CEs may take every subPDU of the TB.
++  for (uint8_t s = 1; s <= 5; ++s) {
++    ue_lchs.handle_mac_ce_indication(hint(s, 3 + s, 10));
++  }
++  dl_msg_tb_info tb_no_data;
++  ASSERT_EQ(allocate_mac_ces(tb_no_data, ue_lchs, units::bytes{tbs}), MAX_LC_PER_TB * ce_bytes);
++  ASSERT_EQ(tb_no_data.lc_chs_to_sched.size(), MAX_LC_PER_TB);
++
++  // With DL data pending, one subPDU stays free for a MAC SDU and the remaining CEs wait for the next TB.
++  for (uint8_t s = 1; s <= 5; ++s) {
++    ue_lchs.handle_mac_ce_indication(hint(s, 3 + s, 10));
++  }
++  ue_lchs.handle_dl_buffer_status_indication(LCID_SRB1, 1000);
++  dl_msg_tb_info tb;
++  const unsigned ce_alloc = allocate_mac_ces(tb, ue_lchs, units::bytes{tbs});
++  ASSERT_EQ(tb.lc_chs_to_sched.size(), MAX_LC_PER_TB - 1);
++  ASSERT_TRUE(ue_lchs.has_pending_ces());
++  allocate_mac_sdus(tb, ue_lchs, units::bytes{tbs - ce_alloc}, LCID_SRB1);
++  ASSERT_EQ(tb.lc_chs_to_sched.size(), MAX_LC_PER_TB);
++  ASSERT_EQ(tb.lc_chs_to_sched.back().lcid, lcid_dl_sch_t{LCID_SRB1});
++  assert_ue_lch_valid(ue_lchs);
++}
++
+ TEST_F(single_ue_dl_logical_channel_system_test, multiple_mac_ces_are_scheduled_if_tb_has_space)
+ {
+   lcid_dl_sch_t ce_lcid = lcid_dl_sch_t::DRX_CMD;

@@ -1,0 +1,19 @@
+# Dockerfile.nrue-iq - oai-nr-ue-slicing:v2.1-tdm-cap8-iq (IQSNAP_SPEC_v1.0 rev 3, section 15)
+# Build context: app_layer/iq_slice/ue_image/
+#
+# On the shared workstation use build_iq_image.sh instead: it runs the SAME build_iq.sh in a `docker run` confined to
+# --cpuset-cpus ${BUILD_CPUS:-0-7} --cpus=8 under nice, refuses to start (and aborts) while a campaign script runs,
+# and commits the result. This Dockerfile is the equivalent reference recipe (BuildKit cannot be confined that way).
+#   docker build -f Dockerfile.nrue-iq -t oai-nr-ue-slicing:v2.1-tdm-cap8-iq .      # only in an idle window
+#
+# Base: the exact cap8 image (D2). build_iq.sh fails fast unless the tree is cap8: 8 sha256 pins (spec 0), the
+# ul_slice_lcids[8] / ul_slice_count < 8 / NAS_SEC_DBG markers, SSS_METRIC_FLOOR_NR (30000) and the stock PRACH
+# amplitude (rejects b2xxfix), no short-read masking (rejects ul-proto), and /opt binary == build-dir binary.
+FROM <registry>/oai-nr-ue-slicing:v2.1-tdm-cap8
+COPY patches/0001-iqsnap-ring.patch build_iq.sh iq_gates.sh /tmp/
+# patch dry run + patch -p1 -N --batch, then exactly: ./build_oai -w USRP --ninja --nrUE --noavx512 --build-tool-opt -j8
+# (never -c / -C / --cmake-opt, never '; echo'); cp to /opt; strings, ISA, .so, RUNPATH and RT-audit gates; build dir kept.
+RUN bash /tmp/build_iq.sh
+# after the RUN, so the tag string is not a compile-layer input; read once by iqsnap_init (D-16)
+ENV IQSNAP_IMAGE=oai-nr-ue-slicing:v2.1-tdm-cap8-iq
+# never: RUN mkdir /iqsnap  (a missing bind mount must give ENOENT -> clean disable)

@@ -1,0 +1,70 @@
+--- /home/workstation/Documents/RAN_Research/vanilla-oai-baseline/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c	2026-07-30 11:46:48.824146768 -0500
++++ ran/as-built/openairinterface5g/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c	2026-07-05 19:48:44.000000000 -0500
+@@ -2454,6 +2454,54 @@
+   nr_lcordered_info_t *lcids_bj_pos[mac->lc_ordered_list.count];
+   int avail_lcids_count = select_logical_channels(mac, lcids_bj_pos);
+ 
++  /* Deterministic weighted UL slice hard isolation (v8.5.0).
++   * nr_ul_slice_index_for_slot() is the SAME function the gNB scheduler
++   * uses over the same (frame, slot, weights) inputs, so both sides agree
++   * on the slot's owning slice without per-slot signalling. Weights come
++   * from the slice-hint MAC CE (policy max_ratio), so UL slot shares track
++   * the policy ratios like the DL scheduler.
++   * TRUE hard isolation: if the owning slice has no data, no other data
++   * LCID is served this slot (control LCIDs < 4 always pass). */
++  int8_t hard_filter_lcid = -1;
++  if (mac->ul_slice_count >= 2) {
++    static int ul_strict = -1;
++    if (ul_strict < 0) {
++      const char *e = getenv("UL_STRICT_ISOLATION");
++      ul_strict = (e && atoi(e) > 0) ? 1 : 0;
++    }
++    int slice_idx = nr_ul_slice_index_for_slot(frame, slot, &mac->frame_structure,
++                                               mac->ul_slice_weights, mac->ul_slice_count);
++    if (slice_idx < 0)
++      slice_idx = slot % mac->ul_slice_count; // defensive fallback, should not happen
++    uint8_t target_lcid = mac->ul_slice_lcids[slice_idx];
++    /* Owner-priority isolation: the slot's owning LCID always wins its slot.
++     * Default (work-conserving): if the owner has NO buffered data, other
++     * data LCIDs may use the slot — this keeps RLC AM status exchange and
++     * TCP alive on all bearers (a strict no-fallback filter deadlocks RLC
++     * AM windows after saturating runs). UL_STRICT_ISOLATION=1 restores
++     * the strict behaviour (owner-or-nothing). */
++    bool owner_has_data = false;
++    for (int i = 0; i < avail_lcids_count; i++) {
++      int lc = lcids_bj_pos[i]->lcid;
++      if (lc == target_lcid && mac_ce_info.lcids_data_status[lcid_buffer_index(lc)]) {
++        owner_has_data = true;
++        break;
++      }
++    }
++    if (owner_has_data || ul_strict) {
++      hard_filter_lcid = target_lcid;
++      // Mark non-owner data LCIDs unavailable so the LCP loop terminates properly
++      for (int i = 0; i < avail_lcids_count; i++) {
++        int lc = lcids_bj_pos[i]->lcid;
++        if (lc >= 4 && lc != hard_filter_lcid)
++          mac_ce_info.lcids_data_status[lcid_buffer_index(lc)] = false;
++      }
++    }
++    LOG_D(NR_MAC, "[UE][SLICING] %d.%d: owner LCID %d (idx=%d/%d) %s\n",
++          frame, slot, target_lcid, slice_idx, mac->ul_slice_count,
++          owner_has_data ? "strict" : (ul_strict ? "strict-empty" : "fallback-open"));
++  }
++
+   // multiplex in the order of highest priority
+   do {
+     /*
+@@ -2474,6 +2522,12 @@
+       */
+       int lcid = lcids_bj_pos[id]->lcid;
+       int idx = lcid_buffer_index(lcid);
++
++      // UL slice hard isolation: only serve the assigned slice's LCID
++      if (hard_filter_lcid >= 0 && lcid >= 4 && lcid != hard_filter_lcid) {
++        continue;
++      }
++
+       // skip the logical channel if no data in the buffer initially or the data in the buffer was zero because it was written in to
+       // MAC PDU
+       if (!mac_ce_info.lcids_data_status[idx]) {

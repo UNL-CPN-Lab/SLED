@@ -1,0 +1,3 @@
+# full-build.sh uses this directory as the docker build context. The ninja cache that
+# quick-build.sh extracts here must not be shipped into the context (multi-GB, host paths).
+openairinterface5g/cmake_targets/ran_build/

@@ -1,0 +1,184 @@
+
+# config5-b210-tdm: OTA bench cell on B210(gNB)+B200(UE), single host (GPC), 106 PRB -E @ 3619.02 MHz.
+# Derived from the RFSIM multi-ratio harness; same multi-UPF slicing core, real radios instead of rfsim.
+# One CP container (AMF/SMF/NRF/...) + three UPF containers, one per S-NSSAI.
+# SMF routes each PDU session to the correct UPF by DNN filter.
+
+services:
+  open5gs-cp:
+    image: ${CORE_IMAGE}
+    container_name: open5gs-cp
+    environment:
+    - MONGODB_IP=127.0.0.1
+    - OPEN5GS_IP=10.55.0.10
+    - UPF_ADVERTISE_IP=10.55.0.10
+    - UE_IP_BASE=10.56.0
+    - SUBSCRIBER_DB=subscriber_db.csv
+    - MCC=001
+    - MNC=01
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    volumes:
+    - ./core/subscriber_db.csv:/open5gs/subscriber_db.csv:ro
+    - ./core/open5gs-5gc.yml:/open5gs/open5gs-5gc.yml:ro
+    - ./core/open5gs-5gc.yml.in:/open5gs/open5gs-5gc.yml.in:ro
+    - ./core/add_user_slices.py:/open5gs/core-config/add_user_slices.py:ro
+    - ./core/startup-core.sh:/open5gs/core-config/startup.sh:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.10
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pgrep -f open5gs-amfd
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    command: /bin/bash /open5gs/core-config/startup.sh /open5gs/open5gs-5gc.yml
+
+  upf-s1:
+    image: ${CORE_IMAGE}
+    container_name: upf-s1
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    devices:
+    - /dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: 1
+    depends_on:
+      open5gs-cp:
+        condition: service_healthy
+    volumes:
+    - ./core/upf-s1.yaml:/etc/open5gs/upf.yaml:ro
+    - ./core/startup-upf.sh:/usr/local/bin/startup-upf.sh:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.11
+    entrypoint: []
+    healthcheck:
+      test: [CMD-SHELL, pgrep -f open5gs-upfd]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command: >
+      bash /usr/local/bin/startup-upf.sh /etc/open5gs/upf.yaml ogstun1 10.45.0.1/16 10.44.0.1/16
+
+  upf-s8:
+    image: ${CORE_IMAGE}
+    container_name: upf-s8
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    devices:
+    - /dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: 1
+    depends_on:
+      open5gs-cp:
+        condition: service_healthy
+    volumes:
+    - ./core/upf-s8.yaml:/etc/open5gs/upf.yaml:ro
+    - ./core/startup-upf.sh:/usr/local/bin/startup-upf.sh:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.12
+    entrypoint: []
+    healthcheck:
+      test: [CMD-SHELL, pgrep -f open5gs-upfd]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command: >
+      bash /usr/local/bin/startup-upf.sh /etc/open5gs/upf.yaml ogstun2 10.46.0.1/16
+
+  upf-s3:
+    image: ${CORE_IMAGE}
+    container_name: upf-s3
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    devices:
+    - /dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: 1
+    depends_on:
+      open5gs-cp:
+        condition: service_healthy
+    volumes:
+    - ./core/upf-s3.yaml:/etc/open5gs/upf.yaml:ro
+    - ./core/startup-upf.sh:/usr/local/bin/startup-upf.sh:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.13
+    entrypoint: []
+    healthcheck:
+      test: [CMD-SHELL, pgrep -f open5gs-upfd]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command: >
+      bash /usr/local/bin/startup-upf.sh /etc/open5gs/upf.yaml ogstun3 10.47.0.1/16
+
+  gnb:
+    image: ${GNB_IMAGE}
+    container_name: gnb
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    - SYS_NICE
+    depends_on:
+      upf-s1: { condition: service_healthy }
+      upf-s8: { condition: service_healthy }
+      upf-s3: { condition: service_healthy }
+    env_file:
+    - ./mode.env
+    volumes:
+    - ./gnb.conf:/opt/oai-gnb/etc/gnb.conf:ro
+    - ./slice_policy.json:/opt/oai-gnb/etc/slice_policy.json:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.20
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pgrep -f nr-softmodem
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    command: /root/openairinterface5g/cmake_targets/ran_build/build/nr-softmodem -O
+      /opt/oai-gnb/etc/gnb.conf -E --continuous-tx
+
+  nrue:
+    image: ${NRUE_IMAGE}
+    container_name: nrue
+    entrypoint: /bin/bash
+    command: /opt/oai-nr-ue/bin/start-ue.sh
+    privileged: true
+    cap_add:
+    - NET_ADMIN
+    - SYS_NICE
+    depends_on:
+      gnb:
+        condition: service_healthy
+    environment:
+    - TZ=UTC
+    - USE_ADDITIONAL_OPTIONS=-r 106 --numerology 1 -C 3619031000 --band 78 --ssb 234 -E --ue-fo-compensation --usrp-args type=b200,serial=30A56FA,num_recv_frames=256,num_send_frames=256 --ue-rxgain 100 --ue-txgain 80
+    volumes:
+    - ./start-ue.sh:/opt/oai-nr-ue/bin/start-ue.sh:ro
+    - ./ue.conf:/opt/oai-nr-ue/etc/nr-ue.conf:ro
+    - /tmp/yolo_big:/tmp/yolo_big:ro
+    - /tmp/yolo_640:/tmp/yolo_640:ro
+    networks:
+      rfsim5g:
+        ipv4_address: 10.55.0.30
+
+networks:
+  rfsim5g:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 10.55.0.0/16
+        gateway: 10.55.0.1

@@ -1,0 +1,23 @@
+logger:
+  file: /var/log/open5gs/upf-s4.log
+
+global:
+  max:
+    ue: 1024
+
+upf:
+  pfcp:
+    server:
+      - address: 10.79.0.14
+  gtpu:
+    server:
+      - address: 10.79.0.14
+        advertise: 10.79.0.14
+  session:
+    - subnet: 10.48.0.1/16
+      dnn: srsapn4
+      dev: ogstun4
+  metrics:
+    server:
+      - address: 10.79.0.14
+        port: 9090

@@ -1,0 +1,32 @@
+From afbeeebe81f81fda61a59b2818718e31a01739f2 Mon Sep 17 00:00:00 2001
+From: Avhi <abiswas3@huskers.unl.edu>
+Date: Wed, 4 Nov 2026 01:48:42 -0600
+Subject: [PATCH] UE: PDCP timer advances on all DRBs
+
+The timer thread updated only DRB 1-5 (j < 5), so on DRB 6 and up t-Reordering (Rel-18 38.323 5.2.2.2) never expired and the first PDCP
+SN gap stopped DL delivery for good. Seen with 7 RLC UM DRBs (N = 7). (sim-vc2 patch 0003)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011j1woK79mqs5AwfuhAg8sU
+---
+ openair2/LAYER2/nr_pdcp/nr_pdcp_timer_thread.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/openair2/LAYER2/nr_pdcp/nr_pdcp_timer_thread.c b/openair2/LAYER2/nr_pdcp/nr_pdcp_timer_thread.c
+index c9743909..71f85c44 100644
+--- a/openair2/LAYER2/nr_pdcp/nr_pdcp_timer_thread.c
++++ b/openair2/LAYER2/nr_pdcp/nr_pdcp_timer_thread.c
+@@ -42,7 +42,9 @@ static void *nr_pdcp_timer_thread(void *_nr_pdcp_ue_manager)
+         if (ue_list[i]->srb[j] != NULL)
+           ue_list[i]->srb[j]->set_time(ue_list[i]->srb[j], curtime);
+       }
+-      for (j = 0; j < 5; j++) {
++      // all DRBs (was j < 5: DRB 6 and up never advanced t_current, so t-Reordering (TS 38.323 5.2.2.2) never expired and the
++      // first PDCP SN gap on those DRBs stopped DL delivery for good; seen with 7 RLC UM DRBs, sim-vc2 2026-10-29)
++      for (j = 0; j < MAX_DRBS_PER_UE; j++) {
+         if (ue_list[i]->drb[j] != NULL)
+           ue_list[i]->drb[j]->set_time(ue_list[i]->drb[j], curtime);
+       }
+-- 
+2.34.1
+

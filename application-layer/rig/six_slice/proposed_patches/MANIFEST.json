@@ -1,0 +1,262 @@
+{
+  "generated": "2026-10-07T14:31:47",
+  "repo": "<repo>",
+  "stages": {
+    "s4_cl": {
+      "order": [
+        "SD1",
+        "SD8",
+        "SD3",
+        "SD6"
+      ],
+      "weights": [
+        30,
+        10,
+        10,
+        50
+      ],
+      "bare": "keep",
+      "blocked": null,
+      "iq": false,
+      "files": {
+        "configs/config4-n46-5500/gnb.conf": "b58414ad9a63559d068d490f8dbf04b8",
+        "configs/config4-n46-5500/slice_policy.json": "024ec7fe6ae7ebee69cbc1eddf69afde",
+        "configs/config4-n46-5500/core/open5gs-5gc.yml": "5002dfbe675b2f61be51d1228866a411",
+        "configs/config4-n46-5500/core/add_user_slices.py": "7410e9ab2ea81b0a95671e655cb2bbe7",
+        "configs/config4-n46-5500/compose.yaml": "24b16bdf2f7b58a8a8722503a46db9e8",
+        "configs/config4-n46-5500/core/upf-s6.yaml": null
+      },
+      "expected": {
+        "snssaiList_entries": 5,
+        "slice_init_complete": 6,
+        "updated_slice_lines": 5,
+        "tunnels": {
+          "SD1": "oaitun_ue1",
+          "SD8": "oaitun_ue1p2",
+          "SD3": "oaitun_ue1p3",
+          "SD6": "oaitun_ue1p6"
+        },
+        "core_slices": [
+          "SD1",
+          "SD8",
+          "SD3",
+          "SD6"
+        ],
+        "ue_pdu_order": [
+          1,
+          2,
+          3,
+          6
+        ],
+        "ue_registered_total": 4
+      },
+      "rank_table_0.2": "weights 30/10/10/50  (GCD-reduced sumw 10, k=10, stable: same owners every frame)\n| slice | weight | ranks (frame 0) | slots | slot-eq/frame | Mb/s [E] |\n|---|---|---|---|---|---|\n| SD1 | 30 | 0*,1,2 | 5,6,7 | 2.2 | ~16.5 |\n| SD8 | 10 | 3 | 8 | 1.0 | ~7.5 |\n| SD3 | 10 | 4 | 9 | 1.0 | ~7.5 |\n| SD6 | 50 | 5*,6,7,8,9 | 15,16,17,18,19 | 4.2 | ~31.5 |\nrank -> owner (frame 0): 0*:SD1 1:SD1 2:SD1 3:SD8 4:SD3 5*:SD6 6:SD6 7:SD6 8:SD6 9:SD6\n(* = mixed slot, 0.20 of a full slot; Mb/s at 7.5 per full slot, stale until re-measured)\nrules: OK (every slice owns a full UL slot; SD3 not mixed-only)"
+    },
+    "s4_iq": {
+      "order": [
+        "SD1",
+        "SD8",
+        "SD3",
+        "SD5"
+      ],
+      "weights": [
+        30,
+        50,
+        10,
+        10
+      ],
+      "bare": "keep",
+      "blocked": null,
+      "iq": true,
+      "files": {
+        "configs/config4-n46-5500/gnb.conf": "b58414ad9a63559d068d490f8dbf04b8",
+        "configs/config4-n46-5500/slice_policy.json": "024ec7fe6ae7ebee69cbc1eddf69afde",
+        "configs/config4-n46-5500/core/open5gs-5gc.yml": "5002dfbe675b2f61be51d1228866a411",
+        "configs/config4-n46-5500/core/add_user_slices.py": "7410e9ab2ea81b0a95671e655cb2bbe7",
+        "configs/config4-n46-5500/compose.yaml": "24b16bdf2f7b58a8a8722503a46db9e8",
+        "configs/config4-n46-5500/core/upf-s5.yaml": null,
+        "configs/config4-n46-5500/compose-ue-iq.yaml": null
+      },
+      "expected": {
+        "snssaiList_entries": 5,
+        "slice_init_complete": 6,
+        "updated_slice_lines": 5,
+        "tunnels": {
+          "SD1": "oaitun_ue1",
+          "SD8": "oaitun_ue1p2",
+          "SD3": "oaitun_ue1p3",
+          "SD5": "oaitun_ue1p5"
+        },
+        "core_slices": [
+          "SD1",
+          "SD8",
+          "SD3",
+          "SD5"
+        ],
+        "ue_pdu_order": [
+          1,
+          2,
+          3,
+          5
+        ],
+        "ue_registered_total": 4
+      },
+      "rank_table_0.2": "weights 30/50/10/10  (GCD-reduced sumw 10, k=10, stable: same owners every frame)\n| slice | weight | ranks (frame 0) | slots | slot-eq/frame | Mb/s [E] |\n|---|---|---|---|---|---|\n| SD1 | 30 | 0*,1,2 | 5,6,7 | 2.2 | ~16.5 |\n| SD8 | 50 | 3,4,5*,6,7 | 8,9,15,16,17 | 4.2 | ~31.5 |\n| SD3 | 10 | 8 | 18 | 1.0 | ~7.5 |\n| SD5 | 10 | 9 | 19 | 1.0 | ~7.5 |\nrank -> owner (frame 0): 0*:SD1 1:SD1 2:SD1 3:SD8 4:SD8 5*:SD8 6:SD8 7:SD8 8:SD3 9:SD5\n(* = mixed slot, 0.20 of a full slot; Mb/s at 7.5 per full slot, stale until re-measured)\nrules: OK (every slice owns a full UL slot; SD3 not mixed-only)"
+    },
+    "s5_iq_cl": {
+      "order": [
+        "SD1",
+        "SD8",
+        "SD3",
+        "SD6",
+        "SD5"
+      ],
+      "weights": [
+        30,
+        10,
+        10,
+        40,
+        10
+      ],
+      "bare": [
+        0,
+        10
+      ],
+      "blocked": "needs the new gNB tag (E1AP_MAX_NUM_PDU_SESSIONS 4->8, PHASE1_PLAN 6.2, D7) smoke-tested on rfsim first; NOT morning-testable",
+      "iq": true,
+      "files": {
+        "configs/config4-n46-5500/gnb.conf": "b58414ad9a63559d068d490f8dbf04b8",
+        "configs/config4-n46-5500/slice_policy.json": "024ec7fe6ae7ebee69cbc1eddf69afde",
+        "configs/config4-n46-5500/core/open5gs-5gc.yml": "5002dfbe675b2f61be51d1228866a411",
+        "configs/config4-n46-5500/core/add_user_slices.py": "7410e9ab2ea81b0a95671e655cb2bbe7",
+        "configs/config4-n46-5500/compose.yaml": "24b16bdf2f7b58a8a8722503a46db9e8",
+        "configs/config4-n46-5500/core/upf-s6.yaml": null,
+        "configs/config4-n46-5500/core/upf-s5.yaml": null,
+        "configs/config4-n46-5500/.env": "0c69ed4b3d9a2da7edebd17d83580dc6",
+        "configs/config4-n46-5500/compose-ue-iq.yaml": null
+      },
+      "expected": {
+        "snssaiList_entries": 6,
+        "slice_init_complete": 7,
+        "updated_slice_lines": 6,
+        "tunnels": {
+          "SD1": "oaitun_ue1",
+          "SD8": "oaitun_ue1p2",
+          "SD3": "oaitun_ue1p3",
+          "SD5": "oaitun_ue1p5",
+          "SD6": "oaitun_ue1p6"
+        },
+        "core_slices": [
+          "SD1",
+          "SD8",
+          "SD3",
+          "SD6",
+          "SD5"
+        ],
+        "ue_pdu_order": [
+          1,
+          2,
+          3,
+          5,
+          6
+        ],
+        "ue_registered_total": 5
+      },
+      "rank_table_0.2": "weights 30/10/10/40/10  (GCD-reduced sumw 10, k=10, stable: same owners every frame)\n| slice | weight | ranks (frame 0) | slots | slot-eq/frame | Mb/s [E] |\n|---|---|---|---|---|---|\n| SD1 | 30 | 0*,1,2 | 5,6,7 | 2.2 | ~16.5 |\n| SD8 | 10 | 3 | 8 | 1.0 | ~7.5 |\n| SD3 | 10 | 4 | 9 | 1.0 | ~7.5 |\n| SD6 | 40 | 5*,6,7,8 | 15,16,17,18 | 3.2 | ~24.0 |\n| SD5 | 10 | 9 | 19 | 1.0 | ~7.5 |\nrank -> owner (frame 0): 0*:SD1 1:SD1 2:SD1 3:SD8 4:SD3 5*:SD6 6:SD6 7:SD6 8:SD6 9:SD5\n(* = mixed slot, 0.20 of a full slot; Mb/s at 7.5 per full slot, stale until re-measured)\nrules: OK (every slice owns a full UL slot; SD3 not mixed-only)"
+    },
+    "s2_iq_tel": {
+      "order": [
+        "SD5",
+        "SD3"
+      ],
+      "weights": [
+        90,
+        10
+      ],
+      "bare": "keep",
+      "blocked": null,
+      "iq": true,
+      "files": {
+        "configs/config4-n46-5500/gnb.conf": "b58414ad9a63559d068d490f8dbf04b8",
+        "configs/config4-n46-5500/slice_policy.json": "024ec7fe6ae7ebee69cbc1eddf69afde",
+        "configs/config4-n46-5500/core/open5gs-5gc.yml": "5002dfbe675b2f61be51d1228866a411",
+        "configs/config4-n46-5500/core/add_user_slices.py": "7410e9ab2ea81b0a95671e655cb2bbe7",
+        "configs/config4-n46-5500/compose.yaml": "24b16bdf2f7b58a8a8722503a46db9e8",
+        "configs/config4-n46-5500/core/upf-s5.yaml": null,
+        "configs/config4-n46-5500/compose-ue-iq.yaml": null
+      },
+      "expected": {
+        "snssaiList_entries": 3,
+        "slice_init_complete": 4,
+        "updated_slice_lines": 3,
+        "tunnels": {
+          "SD5": "oaitun_ue1",
+          "SD3": "oaitun_ue1p3"
+        },
+        "core_slices": [
+          "SD1",
+          "SD8",
+          "SD3",
+          "SD5"
+        ],
+        "ue_pdu_order": [
+          5,
+          3
+        ],
+        "ue_registered_total": 2
+      },
+      "rank_table_0.2": "weights 90/10  (GCD-reduced sumw 10, k=10, stable: same owners every frame)\n| slice | weight | ranks (frame 0) | slots | slot-eq/frame | Mb/s [E] |\n|---|---|---|---|---|---|\n| SD5 | 90 | 0*,1,2,3,4,5*,6,7,8 | 5,6,7,8,9,15,16,17,18 | 7.4 | ~55.5 |\n| SD3 | 10 | 9 | 19 | 1.0 | ~7.5 |\nrank -> owner (frame 0): 0*:SD5 1:SD5 2:SD5 3:SD5 4:SD5 5*:SD5 6:SD5 7:SD5 8:SD5 9:SD3\n(* = mixed slot, 0.20 of a full slot; Mb/s at 7.5 per full slot, stale until re-measured)\nrules: OK (every slice owns a full UL slot; SD3 not mixed-only)"
+    },
+    "s3_cl_iq_tel": {
+      "order": [
+        "SD1",
+        "SD5",
+        "SD3"
+      ],
+      "weights": [
+        40,
+        50,
+        10
+      ],
+      "bare": "keep",
+      "blocked": null,
+      "iq": true,
+      "files": {
+        "configs/config4-n46-5500/gnb.conf": "b58414ad9a63559d068d490f8dbf04b8",
+        "configs/config4-n46-5500/slice_policy.json": "024ec7fe6ae7ebee69cbc1eddf69afde",
+        "configs/config4-n46-5500/core/open5gs-5gc.yml": "5002dfbe675b2f61be51d1228866a411",
+        "configs/config4-n46-5500/core/add_user_slices.py": "7410e9ab2ea81b0a95671e655cb2bbe7",
+        "configs/config4-n46-5500/compose.yaml": "24b16bdf2f7b58a8a8722503a46db9e8",
+        "configs/config4-n46-5500/core/upf-s5.yaml": null,
+        "configs/config4-n46-5500/compose-ue-iq.yaml": null
+      },
+      "expected": {
+        "snssaiList_entries": 4,
+        "slice_init_complete": 5,
+        "updated_slice_lines": 4,
+        "tunnels": {
+          "SD1": "oaitun_ue1",
+          "SD3": "oaitun_ue1p3",
+          "SD5": "oaitun_ue1p5"
+        },
+        "core_slices": [
+          "SD1",
+          "SD8",
+          "SD3",
+          "SD5"
+        ],
+        "ue_pdu_order": [
+          1,
+          3,
+          5
+        ],
+        "ue_registered_total": 3
+      },
+      "rank_table_0.2": "weights 40/50/10  (GCD-reduced sumw 10, k=10, stable: same owners every frame)\n| slice | weight | ranks (frame 0) | slots | slot-eq/frame | Mb/s [E] |\n|---|---|---|---|---|---|\n| SD1 | 40 | 0*,1,2,3 | 5,6,7,8 | 3.2 | ~24.0 |\n| SD5 | 50 | 4,5*,6,7,8 | 9,15,16,17,18 | 4.2 | ~31.5 |\n| SD3 | 10 | 9 | 19 | 1.0 | ~7.5 |\nrank -> owner (frame 0): 0*:SD1 1:SD1 2:SD1 3:SD1 4:SD5 5*:SD5 6:SD5 7:SD5 8:SD5 9:SD3\n(* = mixed slot, 0.20 of a full slot; Mb/s at 7.5 per full slot, stale until re-measured)\nrules: OK (every slice owns a full UL slot; SD3 not mixed-only)"
+    }
+  },
+  "harness": {},
+  "ue_side": {
+    "start-ue.sh": "eb74953af8e676f7358cb45e357d81a8"
+  }
+}

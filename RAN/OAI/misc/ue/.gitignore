@@ -1,0 +1,3 @@
+# local image pools (data) — never commit
+img/*
+!img/.gitkeep

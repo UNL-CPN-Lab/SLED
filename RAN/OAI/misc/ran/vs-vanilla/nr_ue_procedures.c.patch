@@ -1,0 +1,129 @@
+--- /home/workstation/Documents/RAN_Research/vanilla-oai-baseline/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c	2026-07-30 11:46:48.823146762 -0500
++++ ran/as-built/openairinterface5g/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c	2026-07-05 19:48:44.000000000 -0500
+@@ -637,7 +637,10 @@
+     csi_report = nr_ue_aperiodic_csi_reporting(mac, dci->csi_request, dci->time_domain_assignment.val, &csi_K2);
+ 
+   /* SRS_REQUEST */
+-  AssertFatal(dci->srs_request.nbits == 2, "If SUL is supported in the cell, there is an additional bit in SRS request field\n");
++  if (dci->srs_request.nbits != 2) {
++    LOG_D(NR_MAC, "[Multi-PDSCH] DCI field mismatch (srs_request.nbits=%d), skipping garbled DCI\n", dci->srs_request.nbits);
++    return NR_DCI_NONE;
++  }
+   if (dci->srs_request.val > 0)
+     nr_ue_aperiodic_srs_scheduling(mac, dci->srs_request.val, frame, slot);
+ 
+@@ -1330,7 +1333,10 @@
+   }
+ 
+   /* SRS_REQUEST */
+-  AssertFatal(dci->srs_request.nbits == 2, "If SUL is supported in the cell, there is an additional bit in SRS request field\n");
++  if (dci->srs_request.nbits != 2) {
++    LOG_D(NR_MAC, "[Multi-PDSCH] DCI field mismatch (srs_request.nbits=%d), skipping garbled DCI\n", dci->srs_request.nbits);
++    return NR_DCI_NONE;
++  }
+   if (dci->srs_request.val > 0)
+     nr_ue_aperiodic_srs_scheduling(mac, dci->srs_request.val, frame, slot);
+   /* CBGTI */
+@@ -2510,6 +2516,18 @@
+   pucch->ack_payload = reverse_bits(o_ACK, number_harq_feedback);
+   pucch->n_harq = number_harq_feedback;
+ 
++  /* H#3 debug: log what UE actually transmits in PUCCH HARQ-ACK feedback. */
++  static int uci_dbg = -1;
++  if (uci_dbg < 0) {
++    const char *e = getenv("UCI_DEBUG");
++    uci_dbg = (e && atoi(e) > 0) ? 1 : 0;
++  }
++  if (uci_dbg && number_harq_feedback >= 2) {
++    LOG_W(NR_MAC, "[UCI-TX] frame=%d slot=%d n_harq=%d o_ACK=0x%x ack_payload=0x%x ack_data[0]=[%d,%d,%d,%d]\n",
++          frame, slot, number_harq_feedback, o_ACK, pucch->ack_payload,
++          ack_data[0][0], ack_data[0][1], ack_data[0][2], ack_data[0][3]);
++  }
++
+   return (number_harq_feedback > 0);
+ }
+ 
+@@ -4103,6 +4121,83 @@
+           }
+         }
+         break;
++      case DL_SCH_LCID_SLICE_HINT:
++        mac_len = sizeof(NR_MAC_CE_SLICE_HINT);
++        {
++          NR_MAC_CE_SLICE_HINT *hint = (NR_MAC_CE_SLICE_HINT *)(pduP + mac_subheader_len);
++          uint8_t target_lcid = hint->TARGET_LCID;
++          uint8_t slice_id = hint->SLICE_ID;
++          // Only register hints for LCIDs that ACTUALLY exist on this UE.
++          // In v8.0.0 multi-UE FDM mode, the gNB sends hints for all slices it
++          // tracks, but each UE only has ONE data DRB. Without this check the
++          // UE would register foreign LCIDs and the slot-modulo filter would
++          // block legitimate data transmissions on the UE's own DRB.
++          bool lcid_exists = false;
++          for (int i = 0; i < mac->lc_ordered_list.count; i++) {
++            if (mac->lc_ordered_list.array[i]
++                && mac->lc_ordered_list.array[i]->lcid == target_lcid) {
++              lcid_exists = true;
++              break;
++            }
++          }
++          if (!lcid_exists) {
++            LOG_D(NR_MAC, "[UE][SLICING] ignoring hint slice=%d lcid=%d (LCID not configured on this UE)\n",
++                  slice_id, target_lcid);
++            break;
++          }
++          /* v8.5.0: TARGET_SLOT byte carries the slice's policy weight
++           * (max_ratio) so the UE can run the same weighted slot->slice
++           * mapping as the gNB. Registration dedups by slice_id AND lcid,
++           * updating in place if either is re-announced (robust against
++           * PDU session re-establishment changing the LCID<->slice map). */
++          if (target_lcid >= 4 && target_lcid != 0xFF) {
++            uint8_t weight = hint->TARGET_SLOT > 0 ? hint->TARGET_SLOT : 1;
++            // Drop any stale entry that has this slice_id or this lcid
++            bool changed = false;
++            for (int i = 0; i < mac->ul_slice_count; i++) {
++              if (mac->ul_slice_ids[i] == slice_id || mac->ul_slice_lcids[i] == target_lcid) {
++                if (mac->ul_slice_ids[i] == slice_id && mac->ul_slice_lcids[i] == target_lcid
++                    && mac->ul_slice_weights[i] == weight)
++                  goto slice_reg_done; // identical entry already registered
++                // remove stale entry (shift left)
++                for (int j = i; j < mac->ul_slice_count - 1; j++) {
++                  mac->ul_slice_lcids[j] = mac->ul_slice_lcids[j + 1];
++                  mac->ul_slice_ids[j] = mac->ul_slice_ids[j + 1];
++                  mac->ul_slice_weights[j] = mac->ul_slice_weights[j + 1];
++                }
++                mac->ul_slice_count--;
++                changed = true;
++                i--;
++              }
++            }
++            if (mac->ul_slice_count < 4) {
++              // Insert sorted by slice_id to match the gNB's sid ordering
++              int pos = mac->ul_slice_count;
++              for (int i = 0; i < mac->ul_slice_count; i++) {
++                if (mac->ul_slice_ids[i] > slice_id) {
++                  pos = i;
++                  break;
++                }
++              }
++              for (int i = mac->ul_slice_count; i > pos; i--) {
++                mac->ul_slice_lcids[i] = mac->ul_slice_lcids[i - 1];
++                mac->ul_slice_ids[i] = mac->ul_slice_ids[i - 1];
++                mac->ul_slice_weights[i] = mac->ul_slice_weights[i - 1];
++              }
++              mac->ul_slice_lcids[pos] = target_lcid;
++              mac->ul_slice_ids[pos] = slice_id;
++              mac->ul_slice_weights[pos] = weight;
++              mac->ul_slice_count++;
++              LOG_W(NR_MAC, "[UE][SLICING] Registered slice %d -> LCID %d w=%d (total=%d%s)\n",
++                    slice_id, target_lcid, weight, mac->ul_slice_count,
++                    changed ? ", updated" : "");
++            }
++          }
++slice_reg_done:
++          LOG_D(NR_MAC, "[UE] Received UL slice hint: slice=%d target_lcid=%d\n",
++                hint->SLICE_ID, hint->TARGET_LCID);
++        }
++        break;
+       case DL_SCH_LCID_PADDING:
+         done = 1;
+         //  end of MAC PDU, can ignore the rest.

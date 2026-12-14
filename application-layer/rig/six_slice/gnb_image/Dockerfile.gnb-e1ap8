@@ -1,0 +1,18 @@
+# Code written by Anthropic Claude (Claude Code), direction by Avhi Biswas (2026).
+# Dockerfile.gnb-e1ap8 -- gNB for 5+ PDU sessions per UE (six_slice s5_iq_cl; PHASE1_PLAN 6.2, D7).
+#
+#   FROM the DEPLOYED gNB image, patch its own /root tree with 0002 (E1AP_MAX_NUM_PDU_SESSIONS 4->8 and
+#   a bound check in trigger_bearer_setup), rebuild incrementally with the image's cached CMake config.
+#   Patch 0001 (pcellfix RRC edits) is NOT applied: the image tree already has them (audit, E1AP_AUDIT.md).
+#
+# Preferred path: build_gnb_image.sh (docker run --cpuset-cpus + docker commit, refuses while the campaign
+# runs). This Dockerfile is the reproducible record of the same steps; if used, build with the classic
+# builder so the CPU set applies, and only while the rig is idle:
+#   DOCKER_BUILDKIT=0 docker build --cpuset-cpus 24-31 -f Dockerfile.gnb-e1ap8 \
+#       -t oai-gnb-slicing:v2.2-pcellfix-e1ap8 app_layer/six_slice/gnb_image
+# Never push to a registry from here. Smoke-test on rfsim with 5-6 PDU sessions before any OTA use.
+FROM oai-gnb-slicing:v2.2-pcellfix
+COPY 0002-e1ap-max-pdu-8.patch in_container_build.sh /six_slice/
+RUN SIX=/six_slice JOBS=8 bash /six_slice/in_container_build.sh
+WORKDIR /root
+CMD ["/bin/bash"]

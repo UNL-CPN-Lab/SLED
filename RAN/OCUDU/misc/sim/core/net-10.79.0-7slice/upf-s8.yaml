@@ -1,0 +1,26 @@
+# CONCRETE, MOUNTED AS-IS — nothing renders this file at run time.
+# Every address in it belongs to the 10.79.0.0/16 compose network. A sibling copy
+# for the other subnet lives in core/net-*/ ; keep them in step.
+logger:
+  file: /var/log/open5gs/upf-s8.log
+
+global:
+  max:
+    ue: 1024
+
+upf:
+  pfcp:
+    server:
+      - address: 10.79.0.12
+  gtpu:
+    server:
+      - address: 10.79.0.12
+        advertise: 10.79.0.12
+  session:
+    - subnet: 10.46.0.1/16
+      dnn: srsapn8
+      dev: ogstun2
+  metrics:
+    server:
+      - address: 10.79.0.12
+        port: 9090

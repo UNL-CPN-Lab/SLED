@@ -1,0 +1,368 @@
++ SIX=/six_slice
++ OAI=/root/openairinterface5g
++ B=/root/openairinterface5g/cmake_targets/ran_build/build
++ PATCH=/six_slice/0002-e1ap-max-pdu-8.patch
++ JOBS=8
++ cd /root/openairinterface5g
++ has 'fallback to RRC setup: cell %ld not found, rejecting UE' openair2/RRC/NR/rrc_gNB.c
++ grep -Fq -- 'fallback to RRC setup: cell %ld not found, rejecting UE' openair2/RRC/NR/rrc_gNB.c
++ has 'Failed to send Initial UE Message: no serving cell for UE %u, dropping' openair2/RRC/NR/rrc_gNB_NGAP.c
++ grep -Fq -- 'Failed to send Initial UE Message: no serving cell for UE %u, dropping' openair2/RRC/NR/rrc_gNB_NGAP.c
++ has '#define E1AP_MAX_NUM_PDU_SESSIONS 4' openair2/COMMON/e1ap_messages_types.h
++ grep -Fq -- '#define E1AP_MAX_NUM_PDU_SESSIONS 4' openair2/COMMON/e1ap_messages_types.h
++ has CMAKE_MAKE_PROGRAM:FILEPATH=/usr/bin/ninja /root/openairinterface5g/cmake_targets/ran_build/build/CMakeCache.txt
++ grep -Fq -- CMAKE_MAKE_PROGRAM:FILEPATH=/usr/bin/ninja /root/openairinterface5g/cmake_targets/ran_build/build/CMakeCache.txt
++ has AVX512:BOOL=OFF /root/openairinterface5g/cmake_targets/ran_build/build/CMakeCache.txt
++ grep -Fq -- AVX512:BOOL=OFF /root/openairinterface5g/cmake_targets/ran_build/build/CMakeCache.txt
++ has OAI_USRP:BOOL=ON /root/openairinterface5g/cmake_targets/ran_build/build/CMakeCache.txt
++ grep -Fq -- OAI_USRP:BOOL=ON /root/openairinterface5g/cmake_targets/ran_build/build/CMakeCache.txt
++ test -x /root/openairinterface5g/cmake_targets/ran_build/build/nr-softmodem
++ patch --dry-run -p1 -N --batch
+checking file openair2/COMMON/e1ap_messages_types.h
+checking file openair2/RRC/NR/rrc_gNB_NGAP.c
++ patch -p1 -N --batch
+patching file openair2/COMMON/e1ap_messages_types.h
+patching file openair2/RRC/NR/rrc_gNB_NGAP.c
++ has '#define E1AP_MAX_NUM_PDU_SESSIONS 8' openair2/COMMON/e1ap_messages_types.h
++ grep -Fq -- '#define E1AP_MAX_NUM_PDU_SESSIONS 8' openair2/COMMON/e1ap_messages_types.h
++ has 'but E1AP_MAX_NUM_PDU_SESSIONS is %d' openair2/RRC/NR/rrc_gNB_NGAP.c
++ grep -Fq -- 'but E1AP_MAX_NUM_PDU_SESSIONS is %d' openair2/RRC/NR/rrc_gNB_NGAP.c
++ cd /root/openairinterface5g/cmake_targets/ran_build/build
++ md5sum nr-softmodem
++ ninja -j8 nr-softmodem
+[1/146] Generating LDPC cnProc header files for 128-bit SIMD
+[2/146] Generating LDPC bnProc header files for 128-bit SIMD
+[3/146] Checking validity of VCD files
+[4/146] Building C object openair2/E1AP/lib/CMakeFiles/e1ap_lib.dir/e1ap_lib_common.c.o
+[5/146] Building C object openair2/E1AP/lib/CMakeFiles/e1ap_lib.dir/e1ap_interface_management.c.o
+[6/146] Building C object openair2/E1AP/lib/CMakeFiles/e1ap_lib.dir/e1ap_bearer_context_management.c.o
+[7/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_context_management_procedures.c.o
+[8/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB.c.o
+[9/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_decoder.c.o
+[10/146] Building C object CMakeFiles/lte_rrc.dir/openair2/RRC/LTE/MESSAGES/asn1_msg_NB_IoT.c.o
+[11/146] Building CXX object CMakeFiles/ITTI.dir/common/utils/ocp_itti/intertask_interface.cpp.o
+[12/146] Linking CXX static library libITTI.a
+[13/146] Building C object CMakeFiles/nr_rrc.dir/openair2/RRC/NR/MESSAGES/asn1_msg.c.o
+[14/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_encoder.c.o
+[15/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_itti_messaging.c.o
+[16/146] Building C object CMakeFiles/lte_rrc.dir/openair2/RRC/LTE/MESSAGES/asn1_msg.c.o
+[17/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_management_procedures.c.o
+[18/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_nnsf.c.o
+[19/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_overload.c.o
+[20/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_trace.c.o
+[21/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_nas_procedures.c.o
+[22/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_ue_context.c.o
+[23/146] Building C object CMakeFiles/s1ap.dir/openair3/S1AP/s1ap_eNB_handlers.c.o
+[24/146] Building C object CMakeFiles/ngap.dir/openair3/NGAP/ngap_gNB_context_management_procedures.c.o
+[25/146] Building C object CMakeFiles/ngap.dir/openair3/NGAP/ngap_gNB_itti_messaging.c.o
+[26/146] Building C object CMakeFiles/ngap.dir/openair3/NGAP/ngap_gNB.c.o
+[27/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_common.c.o
+[28/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_eNB.c.o
+[29/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_MCE.c.o
+[30/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_encoder.c.o
+[31/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_decoder.c.o
+[32/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_MCE_handler.c.o
+[33/146] Building C object CMakeFiles/ngap.dir/openair3/NGAP/ngap_gNB_handlers.c.o
+[34/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_eNB_handler.c.o
+[35/146] Linking C static library libngap.a
+[36/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_itti_messaging.c.o
+[37/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_eNB_management_procedures.c.o
+[38/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_eNB_generate_messages.c.o
+[39/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_timers.c.o
+[40/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_MCE_management_procedures.c.o
+[41/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_MCE_generate_messages.c.o
+[42/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_common.c.o
+[43/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_MCE_interface_management.c.o
+[44/146] Building C object CMakeFiles/m2ap.dir/openair2/M2AP/m2ap_eNB_interface_management.c.o
+[45/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_encoder.c.o
+[46/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_decoder.c.o
+[47/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MME_handler.c.o
+[48/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MCE_handler.c.o
+[49/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MME.c.o
+[50/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MME_management_procedures.c.o
+[51/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MME_interface_management.c.o
+[52/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MCE.c.o
+[53/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MCE_management_procedures.c.o
+[54/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_MCE_interface_management.c.o
+[55/146] Building C object CMakeFiles/m3ap.dir/openair3/M3AP/m3ap_itti_messaging.c.o
+[56/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_common.c.o
+[57/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB.c.o
+[58/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB_decoder.c.o
+[59/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB_itti_messaging.c.o
+[60/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB_encoder.c.o
+[61/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB_management_procedures.c.o
+[62/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_timers.c.o
+[63/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB_generate_messages.c.o
+[64/146] Building C object CMakeFiles/x2ap.dir/openair2/X2AP/x2ap_eNB_handler.c.o
+[65/146] Linking C static library libx2ap.a
+[66/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_common.c.o
+[67/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_cu_interface_management.c.o
+[68/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_cu_paging.c.o
+[69/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_cu_rrc_message_transfer.c.o
+[70/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_cu_task.c.o
+[71/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_du_interface_management.c.o
+[72/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_cu_ue_context_management.c.o
+[73/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_du_task.c.o
+[74/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_du_paging.c.o
+[75/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_du_ue_context_management.c.o
+[76/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_encoder.c.o
+[77/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_du_rrc_message_transfer.c.o
+[78/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_handlers.c.o
+[79/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/nr_pdcp/cuup_cucp_direct.c.o
+[80/146] Building C object CMakeFiles/f1ap.dir/openair2/F1AP/f1ap_itti_messaging.c.o
+[81/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/nr_pdcp/cuup_cucp_e1ap.c.o
+[82/146] Building C object CMakeFiles/L2_NR.dir/openair2/SDAP/nr_sdap/nr_sdap.c.o
+[83/146] Building C object CMakeFiles/PHY.dir/openair1/PHY/LTE_TRANSPORT/ulsch_decoding.c.o
+[84/146] Linking C static library libPHY.a
+[85/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/nr_pdcp/cucp_cuup_handler.c.o
+[86/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/nr_pdcp/nr_pdcp_oai_api.c.o
+[87/146] Building C object CMakeFiles/L2_NR.dir/openair2/SDAP/nr_sdap/nr_sdap_entity.c.o
+[88/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/mac_rrc_dl_f1ap.c.o
+[89/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/mac_rrc_dl_direct.c.o
+[90/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_UE_context.c.o
+[91/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_nsa.c.o
+[92/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_radio_bearers.c.o
+[93/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_cuup.c.o
+[94/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_mobility.c.o
+[95/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_NGAP.c.o
+[96/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB_du.c.o
+[97/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler.c.o
+[98/146] Building C object CMakeFiles/L2_NR.dir/openair2/RRC/NR/rrc_gNB.c.o
+[99/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/NR_MAC_gNB/config.c.o
+[100/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/NR_MAC_gNB/mac_rrc_ul_direct.c.o
+[101/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/NR_MAC_gNB/mac_rrc_ul_f1ap.c.o
+[102/146] Building C object CMakeFiles/L2_NR.dir/openair2/E1AP/e1ap_setup.c.o
+[103/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/NR_MAC_gNB/mac_rrc_dl_handler.c.o
+[104/146] Building C object CMakeFiles/L2_NR.dir/openair2/GNB_APP/gnb_app.c.o
+[105/146] Building C object CMakeFiles/e1_if.dir/openair2/RRC/NR/cucp_cuup_direct.c.o
+[106/146] Building C object CMakeFiles/e1_if.dir/openair2/RRC/NR/cucp_cuup_e1ap.c.o
+[107/146] Building C object CMakeFiles/L2_NR.dir/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_primitives.c.o
+[108/146] Building C object CMakeFiles/L2_LTE_NR.dir/openair2/ENB_APP/enb_app.c.o
+[109/146] Building C object CMakeFiles/L2_LTE_NR.dir/openair2/ENB_APP/enb_config_SL.c.o
+[110/146] Building C object CMakeFiles/L2_LTE_NR.dir/openair2/ENB_APP/RRC_config_tools.c.o
+[111/146] Building C object CMakeFiles/L2_LTE_NR.dir/openair2/ENB_APP/enb_config_eMTC.c.o
+[112/146] Building C object CMakeFiles/GTPV1U.dir/openair2/RRC/LTE/rrc_eNB_GTPV1U.c.o
+[113/146] Building C object CMakeFiles/SCTP_CLIENT.dir/openair3/SCTP/sctp_eNB_itti_messaging.c.o
+[114/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/UE/nas_itti_messaging.c.o
+[115/146] Building C object CMakeFiles/SCTP_CLIENT.dir/openair3/SCTP/sctp_eNB_task.c.o
+[116/146] Linking C static library libSCTP_CLIENT.a
+[117/146] Building C object CMakeFiles/L2_NR.dir/openair2/GNB_APP/gnb_config.c.o
+[118/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/COMMON/EMM/MSG/emm_msg.c.o
+[119/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/COMMON/UTIL/nas_timer.c.o
+[120/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/COMMON/API/NETWORK/nas_message.c.o
+[121/146] Building C object CMakeFiles/L2_LTE_NR.dir/openair2/ENB_APP/enb_config.c.o
+[122/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/UE/EMM/SecurityModeControl.c.o
+[123/146] Building CXX object CMakeFiles/GTPV1U.dir/openair3/ocp-gtpu/gtp_itf.cpp.o
+[124/146] Linking CXX static library libGTPV1U.a
+[125/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/UE/EMM/SAP/emm_as.c.o
+[126/146] Building C object CMakeFiles/LIB_NAS_UE.dir/openair3/NAS/UE/ESM/esm_ebr_context.c.o
+[127/146] Building C object openair2/LAYER2/nr_rlc/CMakeFiles/nr_rlc.dir/asn1_utils.c.o
+[128/146] Linking C static library libLIB_NAS_UE.a
+[129/146] Building C object openair2/E1AP/CMakeFiles/e1ap.dir/e1ap_common.c.o
+[130/146] Building C object CMakeFiles/nr-softmodem.dir/executables/nr-softmodem.c.o
+[131/146] Building C object openair2/LAYER2/nr_rlc/CMakeFiles/nr_rlc.dir/nr_rlc_oai_api.c.o
+[132/146] Building C object openair2/RRC/NR/CMakeFiles/rrc_cell_management.dir/rrc_cell_management.c.o
+[133/146] Linking C static library openair2/RRC/NR/librrc_cell_management.a
+[134/146] Linking C static library libnr_rrc.a
+[135/146] Linking C static library liblte_rrc.a
+[136/146] Linking CXX static library libf1ap.a
+[137/146] Linking C static library libm2ap.a
+[138/146] Linking C static library libs1ap.a
+[139/146] Linking CXX static library openair2/LAYER2/nr_rlc/libnr_rlc.a
+[140/146] Linking C static library libm3ap.a
+[141/146] Linking CXX static library libL2_LTE_NR.a
+[142/146] Building C object openair2/E1AP/CMakeFiles/e1ap.dir/e1ap.c.o
+[143/146] Linking CXX static library openair2/E1AP/libe1ap.a
+[144/146] Linking CXX static library libe1_if.a
+[145/146] Linking CXX static library libL2_NR.a
+[146/146] Linking CXX executable nr-softmodem
++ ninja -t deps
++ awk '/^[^ \t]/{o=$1} /e1ap_messages_types\.h/{print o}' /tmp/ninja_deps.txt
++ sed -n 's#.*CMakeFiles/\([^/]*\)\.dir/.*#\1#p'
++ sort -u
++ test -s /tmp/e1ap_targets.txt
++ cat /tmp/e1ap_targets.txt
+GTPV1U
+ITTI
+L2_LTE_NR
+L2_NR
+LIB_NAS_UE
+NR_L2_UE
+PHY
+SCTP_CLIENT
+e1_if
+e1ap
+e1ap_lib
+f1ap
+lte_rrc
+m2ap
+m3ap
+ngap
+nr-cuup
+nr-softmodem
+nr_nas
+nr_rlc
+nr_rrc
+nr_ue_ra_procedures
+rrc_cell_management
+s1ap
+telnetsrv_bearer
+telnetsrv_ci
+telnetsrv_ciUE
+telnetsrv_enb
+telnetsrv_o1
+telnetsrv_rrc
+x2ap
++ read -r t
++ ninja -j8 GTPV1U
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 ITTI
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 L2_LTE_NR
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 L2_NR
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 LIB_NAS_UE
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 NR_L2_UE
+[1/21] Checking validity of VCD files
+[2/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/nr_pdcp/cuup_cucp_direct.c.o
+[3/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/nr_pdcp/cuup_cucp_e1ap.c.o
+[4/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/SDAP/nr_sdap/nr_sdap.c.o
+[5/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/SDAP/nr_sdap/nr_sdap_entity.c.o
+[6/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/nr_pdcp/cucp_cuup_handler.c.o
+[7/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/nr_pdcp/nr_pdcp_oai_api.c.o
+[8/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/RRC/NR_UE/L2_interface_ue.c.o
+[9/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/RRC/NR_UE/main_ue.c.o
+[10/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/RRC/NR_UE/verify_RRC.c.o
+[11/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/RRC/NR_UE/rrc_timers_and_constants.c.o
+[12/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/NR_UE_PHY_INTERFACE/NR_IF_Module.c.o
+[13/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/NR_MAC_UE/main_ue_nr.c.o
+[14/21] Building C object openair2/LAYER2/NR_MAC_UE/CMakeFiles/nr_ue_ra_procedures.dir/nr_ra_procedures.c.o
+[15/21] Linking C static library openair2/LAYER2/NR_MAC_UE/libnr_ue_ra_procedures.a
+[16/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/RRC/NR_UE/rrc_UE.c.o
+[17/21] Building C object openair3/NAS/NR_UE/CMakeFiles/nr_nas.dir/nr_nas_msg.c.o
+[18/21] Linking C static library openair3/NAS/NR_UE/libnr_nas.a
+[19/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/NR_MAC_UE/nr_ue_scheduler.c.o
+[20/21] Building C object CMakeFiles/NR_L2_UE.dir/openair2/LAYER2/NR_MAC_UE/nr_ue_procedures.c.o
+[21/21] Linking CXX static library libNR_L2_UE.a
++ read -r t
++ ninja -j8 PHY
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 SCTP_CLIENT
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 e1_if
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 e1ap
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 e1ap_lib
+ninja: no work to do.
++ read -r t
++ ninja -j8 f1ap
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 lte_rrc
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 m2ap
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 m3ap
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 ngap
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 nr-cuup
+[1/11] Checking validity of VCD files
+[2/11] Building C object CMakeFiles/nr-cuup.dir/openair2/LAYER2/nr_pdcp/cuup_cucp_e1ap.c.o
+[3/11] Building C object CMakeFiles/nr-cuup.dir/openair2/LAYER2/nr_pdcp/cuup_cucp_direct.c.o
+[4/11] Building C object CMakeFiles/nr-cuup.dir/openair2/E1AP/e1ap_setup.c.o
+[5/11] Building C object CMakeFiles/nr-cuup.dir/openair2/SDAP/nr_sdap/nr_sdap.c.o
+[6/11] Building C object CMakeFiles/nr-cuup.dir/openair2/RRC/NR/rrc_gNB_UE_context.c.o
+[7/11] Building C object CMakeFiles/nr-cuup.dir/executables/nr-cuup.c.o
+[8/11] Building C object CMakeFiles/nr-cuup.dir/openair2/LAYER2/nr_pdcp/cucp_cuup_handler.c.o
+[9/11] Building C object CMakeFiles/nr-cuup.dir/openair2/LAYER2/nr_pdcp/nr_pdcp_oai_api.c.o
+[10/11] Building C object CMakeFiles/nr-cuup.dir/openair2/SDAP/nr_sdap/nr_sdap_entity.c.o
+[11/11] Linking CXX executable nr-cuup
++ read -r t
++ ninja -j8 nr-softmodem
+[1/3] Generating LDPC cnProc header files for 128-bit SIMD
+[2/3] Generating LDPC bnProc header files for 128-bit SIMD
+[3/3] Checking validity of VCD files
++ read -r t
++ ninja -j8 nr_nas
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 nr_rlc
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 nr_rrc
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 nr_ue_ra_procedures
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 rrc_cell_management
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 s1ap
+[1/1] Checking validity of VCD files
++ read -r t
++ ninja -j8 telnetsrv_bearer
+[1/2] Building C object common/utils/telnetsrv/CMakeFiles/telnetsrv_bearer.dir/telnetsrv_bearer.c.o
+[2/2] Linking C shared module libtelnetsrv_bearer.so
++ read -r t
++ ninja -j8 telnetsrv_ci
+[1/2] Building C object common/utils/telnetsrv/CMakeFiles/telnetsrv_ci.dir/telnetsrv_ci.c.o
+[2/2] Linking C shared module libtelnetsrv_ci.so
++ read -r t
++ ninja -j8 telnetsrv_ciUE
+[1/3] Checking validity of VCD files
+[2/3] Building C object common/utils/telnetsrv/CMakeFiles/telnetsrv_ciUE.dir/telnetsrv_ciUE.c.o
+[3/3] Linking CXX shared module libtelnetsrv_ciUE.so
++ read -r t
++ ninja -j8 telnetsrv_enb
+[1/3] Checking validity of VCD files
+[2/3] Building C object common/utils/telnetsrv/CMakeFiles/telnetsrv_enb.dir/telnetsrv_enb_measurements.c.o
+[3/3] Linking C shared module libtelnetsrv_enb.so
++ read -r t
++ ninja -j8 telnetsrv_o1
+[1/2] Building C object common/utils/telnetsrv/CMakeFiles/telnetsrv_o1.dir/telnetsrv_o1.c.o
+[2/2] Linking C shared module libtelnetsrv_o1.so
++ read -r t
++ ninja -j8 telnetsrv_rrc
+[1/2] Building C object common/utils/telnetsrv/CMakeFiles/telnetsrv_rrc.dir/telnetsrv_rrc.c.o
+[2/2] Linking C shared module libtelnetsrv_rrc.so
++ read -r t
++ ninja -j8 x2ap
+[1/1] Checking validity of VCD files
++ read -r t
++ cmp -s /tmp/nr-softmodem.before.md5 /dev/fd/63
+++ md5sum nr-softmodem
++ strings nr-softmodem
++ has 'but E1AP_MAX_NUM_PDU_SESSIONS is %d' /tmp/strings.txt
++ grep -Fq -- 'but E1AP_MAX_NUM_PDU_SESSIONS is %d' /tmp/strings.txt
++ has 'fallback to RRC setup: cell %ld not found, rejecting UE' /tmp/strings.txt
++ grep -Fq -- 'fallback to RRC setup: cell %ld not found, rejecting UE' /tmp/strings.txt
++ ninja -n nr-softmodem
++ grep -Eq 'Building (C|CXX) object|Linking' /tmp/ninja_n.txt
++ mkdir -p /opt/six_slice
++ cp /six_slice/0002-e1ap-max-pdu-8.patch /opt/six_slice/
+++ date -u +%FT%TZ
++ echo 'six_slice gNB e1ap8 build 2026-10-01T09:46:16Z'
++ echo 'base oai-gnb-slicing:v2.2-pcellfix'
++ md5sum nr-softmodem
++ cat /tmp/e1ap_targets.txt
++ rm -f /tmp/strings.txt /tmp/ninja_deps.txt
++ echo 'IN_CONTAINER_BUILD OK'
+IN_CONTAINER_BUILD OK

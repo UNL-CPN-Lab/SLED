@@ -1,0 +1,63 @@
+# OAI nr-UE - OTA on USRP X300 (UBX-160) over 10 GbE, Band n46 (5.5 GHz), 3 slices.
+# Runs ON UE1 (audrey, its own X300 @192.168.40.2).
+#
+# *** THIS FILE IS BAND n46 / 5.5 GHz. Ignore any n78 text below - it is stale. ***
+#   - 3 PDU sessions SD1/SD8/SD3, DNN srsapn (matches the TDM core provisioning).
+#   - RUs block pins subdev A:0 - OAI nr-UE otherwise passes an empty subdev spec
+#     that corrupts the X300 handle ("Invalid mboard index").
+#   - Frequency/band come from the COMMAND LINE (compose-ue.yaml), not this file:
+#       -C 5508300000 --band 46 --ssb 234   (must match the gNB n46 cell)
+#     Derivation: PointA 765948 = 5489.22 MHz ; SSB 766656 = 5499.84 MHz
+#       carrier = PointA + (106 x 12 x 30 kHz)/2 = 5508.30 MHz -> -C 5508300000
+#       --ssb = (5499.84 - 3.6 - 5489.22)/0.03 = 234
+#     DO NOT use -C 3619020000 / --band 78: that is the n78 set and against this
+#     cell it yields a permanent "never syncs" with no other symptom.
+#   - The `bands` key below is COSMETIC (nr-ue-ru.c never reads it); --band rules.
+
+uicc0 = {
+  imsi = "001010000000001";
+  key = "fec86ba6eb707ed08905757b1bb44b8f";
+  opc = "C42449363BBAD02B66D16BC975D77CC1";
+  amf = "8000";
+
+  # config4 multi-UPF: each PDU session uses a DISTINCT DNN so the SMF routes it
+  # to its own UPF (srsapn1->upf-s1/10.45, srsapn8->upf-s8/10.46, srsapn3->upf-s3/10.47).
+  # Matches Alan's config2 ue.conf; the SD<->DNN pairing must line up with the
+  # subscriber DB (core/add_user_slices.py) and smf.info in core/open5gs-5gc.yml.
+  pdu_sessions = (
+    { id = 1; type = "IPv4"; dnn = "srsapn1"; nssai_sst = 1; nssai_sd = 0x000001; }
+  );
+}
+
+sa = 1;
+maxTxPower = 0;
+
+RUs = (
+{
+  local_rf = "yes";
+  nb_tx = 1;
+  nb_rx = 1;
+  att_tx = 30;
+  att_rx = 0;
+  bands = [46];
+  max_rxgain = 95;    # 2026-08-07 new 5 GHz antennas: AGC reported adjust_rxgain -10 at 105.
+  # RETIRED CLAIM: the old note here said n46 REQUIRES gpsdo on both ends. False.
+  # audrey has no OctoClock; external/gpsdo both HARD-EXIT at startup. internal works.
+  clock_src = "internal";  # audrey has NO OctoClock: external => PLL lock failure => hard exit.
+  time_src = "internal";   # proven on the live n78 attach (3 tunnels) 2026-08-06.
+  sdr_addrs = "addr=192.168.40.2,master_clock_rate=184.32e6,num_recv_frames=512,num_send_frames=512";
+  # REQUIRED for X300: pin slot A (UBX) or the empty default subdev corrupts the handle.
+  tx_subdev = "A:0";
+  rx_subdev = "A:0";
+}
+);
+
+log_config = {
+  global_log_level = "info";
+  phy_log_level = "info";
+  mac_log_level = "info";
+  rlc_log_level = "info";
+  pdcp_log_level = "info";
+  rrc_log_level = "info";
+  nas_log_level = "info";
+};

@@ -1,0 +1,55 @@
+iqsnap UE-image preflight  2026-10-01T02:17:02-05:00  host cse-<group>-38
+scratch: /tmp/claude-1000/-home-workstation-Documents-RAN-Research-scalability-730m/52e83216-39f8-4d04-97b1-ed79988885e0/scratchpad/iq_ue/preflight
+[1] base image
+  PASS  <registry>/oai-nr-ue-slicing:v2.1-tdm-cap8 present: sha256:8dc35acb950aea062e5568b6f8561e7ebac5c1a561796ce0626611f9d361125a
+  PASS  RootFS layer-list sha256 9563dd3ea82f3cbf02f1a03419e452c3598f972996c89def2d07acdf0306f13e (prefix 9563dd3e)
+  info  other cap8-family tags (not the base): <registry>/oai-nr-ue-slicing:v2.1-tdm-cap8-b2xxfix 
+[2] extract sources (unstarted container, docker cp, docker rm)
+  PASS  extracted 134M from container 56093860e768 (state 'created', never started; removed)
+[3] spec section 0 pins and lineage markers
+  PASS  8/8 sha256 pins match (nr-ue.c, nr-uesoftmodem.c, CMakeLists.txt, nr-ue-ru.c, usrp_lib.cpp, sss_nr.h, sss_nr.c, nr_prach.c)
+  PASS  NAS_SEC_DBG present (nasfix/cap8 lineage)
+  PASS  ul_slice_lcids[8] present (cap8 8-entry table)
+  PASS  ul_slice_count < 8 present
+  PASS  SSS_METRIC_FLOOR_NR (30000) in sss_nr.h (b2xxfix has 8000)
+  PASS  SSS_METRIC_FLOOR_NR (30000) in sss_nr.c
+  PASS  SSS_METRIC_FLOOR_NR (8000) absent
+  PASS  stock PRACH amplitude line present
+  PASS  b2xxfix PRACH comment absent
+  PASS  ul-proto short-read masking absent
+  PASS  ul-proto 'ret = nsamps' absent
+  PASS  no iqsnap source in the base tree
+  PASS  CMakeCache AVX512:BOOL=OFF
+  PASS  CMakeCache generator Ninja
+  PASS  object dir CMakeFiles/nr-uesoftmodem.dir/executables/ (build_iq.sh OBJ path)
+[4] anchors cited by the spec (exact line text)
+  PASS  57/57 anchor lines match (nr-ue.c :44 :724 :759 :913 :944-971 :1055 :1058 :1066-1068; nr-uesoftmodem.c :83 :135-144 :437 :439 :457 :467 :486 :494 :496; CMakeLists.txt :1923-1933)
+  PASS  F2: no continue/break/return/goto in nr-ue.c:975-1067
+[5] patch
+  PASS  patches/0001 is current: regenerated from src/ is byte-identical (md5 3115d0eedf68b5fe92ce3ed0af4b943b)
+  PASS  patch --dry-run -p1: clean (8 files, no fuzz/offset: 0 lines)
+  PASS  patch -p1 -N --batch applies once and refuses a re-apply
+  PASS  patch touches: CMakeLists.txt executables/iqsnap_abi.h executables/iqsnap_ring.c executables/iqsnap_ring.h executables/nr-ue.c executables/nr-ue-iqsnap.c executables/nr-ue-iqsnap.h executables/nr-uesoftmodem.c 
+[6] binary facts (throwaway container: --rm --cpus=1 --network none)
+  PASS  /opt binary == build-dir binary (sha256 b3e091b90917d138...)
+  PASS  binary carries NAS_SEC_DBG
+  PASS  binary has no iqsnap literal (negative control)
+  PASS  RUNPATH = build dir (/root/openairinterface5g/cmake_targets/ran_build/build): the build dir must be kept
+  PASS  /iqsnap absent in the base
+  PASS  nr-uesoftmodem --help rc 0 (102 lines)
+  info  image toolchain: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; GNU objdump (GNU Binutils for Ubuntu) 2.42
+[7] image-toolchain compile + RT audit (throwaway container, patch applied only in its discarded layer)
+  PASS  toolchain: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; GNU objdump (GNU Binutils for Ubuntu) 2.42
+  PASS  compiled nr-ue-iqsnap.c: 0 warnings
+  PASS  compiled iqsnap_ring.c: 0 warnings
+  PASS  nr-ue: warnings before 0, after 0
+  PASS  sm: warnings before 0, after 0
+  PASS  rt_selftest: PASS (2 clean accepted, 5 bad rejected)
+  PASS  rt_audit iqsnap_on_slot: PASS
+  PASS  relocated branch targets: __stack_chk_fail memcpy 
+  PASS  iqsnap_on_slot(+.cold): 796 lines, rdtsc=2, sfence=4, .cold part: 0
+  PASS  literals present in object: 'iqsnap: disabled (iqsnap.enable=0)', 'OAIQSNAP-1.0-SRC'
+[8] campaign status (informational)
+  info  campaign processes: 1242398 bash finalpaper/scripts/exp1_campaign.sh;
+
+RESULT: PASS (all checks)

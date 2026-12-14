@@ -1,0 +1,10 @@
+\.git/
+\.reuse/
+REUSE\.toml$
+\.md$
+\.mdx$
+^build/
+^docs/doxygen/
+^external/
+lib/phy/cuda/external/
+^plugins/

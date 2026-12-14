@@ -1,0 +1,13 @@
+bf7f3054 2026-11-04 ocudu: slice hint CEs leave one subPDU of the TB for MAC SDUs
+a0376106 2026-11-04 ocudu: credit-TDM, DRB logical channel groups start at 1
+9b120ee9 2026-10-26 cuda/pdsch: code-block count and filler bits of TBs without filler bits
+30ed6993 2026-10-22 configs: commit the ZeroMQ variant without UL symbols, fix the headers, record what was verified
+251d88cc 2026-10-22 gnb: warn at start-up when slicing ratios are set but the credit-TDM mode is off
+b1f4ed90 2026-10-22 tests: cover the path from the environment and the YAML to the scheduler configuration
+c5a462f8 2026-10-22 tests: commit the harness that regenerates the 140 reference owner hashes
+2e9ac150 2026-10-22 scheduler: a lone active slice owns the DL slot without earning or paying credit
+ee2fd00a 2026-10-22 tests: pin the slot ownership to the verbatim reference functions
+c11c8755 2026-10-22 configs: credit-TDM slicing example configurations (over the air and ZeroMQ), unverified
+e29d6ccd 2026-10-22 tests: credit-TDM slicing unit tests
+a8b3e65f 2026-10-22 scheduler: credit-TDM network slicing mode (opt in, OCUDU_SLICE_TDM=1)
+37022c76 2026-10-22 local rig: OAI UE interop and GPU memory-fit edits (n46 CORESET#0 table, k1/k2 range, resident decoder pool cap)

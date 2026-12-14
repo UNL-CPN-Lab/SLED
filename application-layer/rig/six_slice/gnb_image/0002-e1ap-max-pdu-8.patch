@@ -1,0 +1,40 @@
+six_slice 0002: E1AP_MAX_NUM_PDU_SESSIONS 4 -> 8, plus a bound check in trigger_bearer_setup.
+Base: oai-gnb-slicing:v2.2-pcellfix (sha256:70ea0dfd155b...), tree /root/openairinterface5g.
+Cut 2026-10-01 against the image's own copies (docker create + cp, never started); those copies are
+byte-identical to the repo working tree ran/as-built/openairinterface5g (pcellfix included).
+Apply: cd /root/openairinterface5g && patch -p1 -N --batch < 0002-e1ap-max-pdu-8.patch
+
+--- a/openair2/COMMON/e1ap_messages_types.h
++++ b/openair2/COMMON/e1ap_messages_types.h
+@@ -35,7 +35,12 @@
+ #define E1AP_MAX_NUM_PLMNS 4
+ #define E1AP_MAX_NUM_CELL_GROUPS 4
+ #define E1AP_MAX_NUM_QOS_FLOWS 64
+-#define E1AP_MAX_NUM_PDU_SESSIONS 4
++/* six_slice (2026-10-01): 8, was 4. With 4, a UE holding 5+ PDU sessions exits the gNB on
++ * its first re-establishment (DevAssert in append_e1_drb_mod_req, rrc_gNB.c; reached from
++ * cuup_notify_reestablishment and e1_send_bearer_updates). 8 doubles e1ap_bearer_mod_req_t
++ * (630 KB -> 1.26 MB) and e1ap_bearer_modif_resp_t (548 KB -> 1.1 MB), both stack locals on
++ * the direct CU-CP -> CU-UP path; they fit the default 8 MB thread stack. */
++#define E1AP_MAX_NUM_PDU_SESSIONS 8
+ #define E1AP_MAX_NUM_DRBS 32
+ #define E1AP_MAX_NUM_UP_PARAM 4
+ #define E1AP_SECURITY_KEY_SIZE 16 // keys have 128 bits length
+--- a/openair2/RRC/NR/rrc_gNB_NGAP.c
++++ b/openair2/RRC/NR/rrc_gNB_NGAP.c
+@@ -393,6 +393,15 @@
+ 
+   e1ap_nssai_t cuup_nssai = {0};
+   for (int i = 0; i < n; i++) {
++    /* six_slice bound check: bearer_req.pduSession[] has E1AP_MAX_NUM_PDU_SESSIONS entries and
++     * nothing below checked it (n comes from NGAP, up to NGAP_MAX_PDU_SESSION). Stop before
++     * writing past the array; the sessions left out get no bearer, and the UE/AMF retry. */
++    if (bearer_req.numPDUSessions >= E1AP_MAX_NUM_PDU_SESSIONS) {
++      LOG_E(NR_RRC,
++            "UE %d: %d PDU sessions requested but E1AP_MAX_NUM_PDU_SESSIONS is %d: PDU session %d and later not set up\n",
++            UE->rrc_ue_id, n, E1AP_MAX_NUM_PDU_SESSIONS, sessions[i].pdusession_id);
++      break;
++    }
+     // Retrieve SDAP configuration and PDU Session to the list
+     sessions[i].sdap_config = get_sdap_config(rrc->configuration.enable_sdap);
+     rrc_pdu_session_param_t *pduSession = add_pduSession(&UE->pduSessions, &sessions[i]);

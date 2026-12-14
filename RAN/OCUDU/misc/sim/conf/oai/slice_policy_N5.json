@@ -1,0 +1,40 @@
+{
+  "_comment": "sweep48 n5 slice policy (ref-oai-sweep48/n5), SD i -> sim-vc2's SD of slice i ([1, 8, 4, 5, 3]); OCUDU-GPUE-RAN 2026-11-04",
+  "rrmPolicyRatio": [
+    {
+      "sst": 1,
+      "sd": 1,
+      "dedicated_ratio": 0,
+      "min_ratio": 0,
+      "max_ratio": 35
+    },
+    {
+      "sst": 1,
+      "sd": 8,
+      "dedicated_ratio": 0,
+      "min_ratio": 0,
+      "max_ratio": 20
+    },
+    {
+      "sst": 1,
+      "sd": 4,
+      "dedicated_ratio": 0,
+      "min_ratio": 0,
+      "max_ratio": 20
+    },
+    {
+      "sst": 1,
+      "sd": 5,
+      "dedicated_ratio": 0,
+      "min_ratio": 0,
+      "max_ratio": 15
+    },
+    {
+      "sst": 1,
+      "sd": 3,
+      "dedicated_ratio": 0,
+      "min_ratio": 0,
+      "max_ratio": 10
+    }
+  ]
+}
