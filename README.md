@@ -2,8 +2,7 @@
 
 Reference package for the paper:
 
-> Alan Subedi\*, Avhishek Biswas\*, Apala Pramanik, Amlan Balabantaray, Mikhail Titov, Santosh Pitla, Ozgur Kilic, Mehmet C. Vuran.
-> *"SLED: Sensor SLicing from Edge to Datacenter."* IEEE AIoT 2026. (\*equal contribution)
+> Alan Subedi, Avhishek Biswas, Apala Pramanik, Amlan Balabantaray, Mikhail Titov, Santosh Pitla, Ozgur Kilic, Mehmet C. Vuran, “SLED: Sensor SLicing from Edge to Datacenter,” in Proc. IEEE Annual Congress in Artificial Intelligence of Things (IEEE AIoT’26), Kobe, Japan, December 2026.
 
 Paper: [arXiv:2611.21937](https://arxiv.org/pdf/2611.21937)
 
